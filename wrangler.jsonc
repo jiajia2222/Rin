@@ -23,14 +23,6 @@
     {
       "pattern": "jiamou2026.qzz.io",
       "custom_domain": true
-    },
-    {
-      "pattern": "blog.nadev.dev/*",
-      "zone_name": "nadev.dev"
-    },
-    {
-      "pattern": "blog.nadev.xyz/*",
-      "zone_name": "nadev.xyz"
     }
   ],
   "placement": {
