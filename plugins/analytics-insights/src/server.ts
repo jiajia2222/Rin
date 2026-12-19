@@ -1,0 +1,54 @@
+import "@openrin/blog-core/events";
+import { defineServerPlugin } from "@openrin/plugin-kernel/server";
+import { createInsightsVisitSink, recordAnalyticsEvent } from "./core/collector.ts";
+import { METRIC } from "./core/constants.ts";
+import { ANALYTICS_INSIGHTS_MIGRATIONS } from "./migrations.ts";
+
+export { ANALYTICS_INSIGHTS_MIGRATIONS };
+
+export const analyticsInsightsServerPlugin = defineServerPlugin({
+  id: "analytics-insights",
+  name: "Analytics Insights",
+  description: "Time-series stacked charts for visits and comments with tiered auto-compaction",
+  defaultEnabled: true,
+  ownedTables: ["analytics_buckets"],
+  migrations: ANALYTICS_INSIGHTS_MIGRATIONS,
+  inject: { required: ["router", "cron"], optional: ["analytics"] },
+  apply(ctx) {
+    const router = ctx.require("router");
+    const cron = ctx.require("cron");
+    ctx.onDispose(
+      ctx.provide("analytics-insights-sink" as never, createInsightsVisitSink() as never),
+    );
+
+    ctx.onDispose(
+      router.lazy("/v1/plugins/analytics-insights", () =>
+        import("./server/routes.ts").then((m) => m.createAnalyticsInsightsRoutes()),
+      ),
+    );
+
+    ctx.onDispose(
+      cron.register("analytics-insights:compact", async ({ db }) => {
+        const { compactAnalyticsBuckets } = await import("./core/compactor.ts");
+        await compactAnalyticsBuckets(db as unknown as D1Database).catch(() => {});
+      }),
+    );
+
+    ctx.on("comment:after-create", async (payload) => {
+      if (!payload.db || !payload.pagePath) return;
+      await recordAnalyticsEvent(
+        payload.db as unknown as D1Database,
+        {
+          metric: METRIC.COMMENT,
+          pagePath: payload.pagePath,
+          ip: payload.ip ?? "anon",
+          region: payload.region || "unknown",
+          entryId: payload.entryId,
+        },
+        payload.env as never,
+      ).catch(() => {});
+    });
+  },
+});
+
+export default analyticsInsightsServerPlugin;

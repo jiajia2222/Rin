@@ -1,184 +1,77 @@
-![Cover](./docs/docs/public/rin-logo.png)
+# Rin
 
 English | [简体中文](./README_zh_CN.md)
 
-![GitHub commit activity](https://img.shields.io/github/commit-activity/w/openRin/Rin?style=for-the-badge)
-![GitHub branch check runs](https://img.shields.io/github/check-runs/openRin/Rin/main?style=for-the-badge)
-![GitHub top language](https://img.shields.io/github/languages/top/openRin/Rin?style=for-the-badge)
-![GitHub License](https://img.shields.io/github/license/openRin/Rin?style=for-the-badge)
-![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/openRin/Rin/deploy.yml?style=for-the-badge)
+[![CI](https://github.com/openRin/Rin/actions/workflows/ci.yml/badge.svg)](https://github.com/openRin/Rin/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Deploy Guide](https://img.shields.io/badge/Deploy%20to-Cloudflare-F38020?logo=cloudflare&logoColor=white)](./docs/en_US/guide/deploy.md)
 
-[![Discord](https://img.shields.io/badge/Discord-openRin-red?style=for-the-badge&color=%236e7acc)](https://discord.gg/JWbSTHvAPN)
-[![Telegram](https://img.shields.io/badge/Telegram-openRin-red?style=for-the-badge&color=%233390EC)](https://t.me/openRin)
+An edge-first, modular open-source blogging platform built on **Sync Micro-JSX**, **Micro-Fetch Router**, **Typed Micro-DB** (pure D1 SQL), **Micro-Validator**, **Vue 3** (Admin SPA only), **zero-Vue vanilla TS Islands**, **Vite 8**, **Pure Less**, and **Cloudflare Workers + D1**.
 
-> [!NOTE]
-> Rin is currently in low-maintenance mode, with no active day-to-day development or response SLA.
-> The maintainer primarily reviews and merges small, focused community PRs for features and bug fixes when time permits.
-> See [SECURITY.md](./SECURITY.md) for the threat model and security reporting policy. Focused PRs based on `main` are preferred for in-scope security fixes and hardening.
+---
 
-## Introduction
-
-Rin is a modern, serverless blog platform built entirely on Cloudflare's developer platform: Pages for hosting, Workers for serverless functions, D1 for SQLite database, and R2 for object storage. Deploy your personal blog with just a domain name pointed to Cloudflare—no server management required.
-
-## Live Demo
-
-https://xeu.life
-
-## Features
-
-- **Authentication & Management**: GitHub OAuth login. The first registered user becomes an administrator, while subsequent users join as regular members.
-- **Content Creation**: Write and edit articles with a rich, intuitive editor.
-- **Real-time Autosave**: Local drafts are saved automatically in real-time, with isolation between different articles.
-- **Privacy Control**: Mark articles as "Visible only to me" for private drafts or personal notes, synchronized across devices.
-- **Image Management**: Drag-and-drop or paste images to upload directly to S3-compatible storage (e.g., Cloudflare R2), with automatic link generation.
-- **Custom Slugs**: Assign friendly URLs like `https://yourblog.com/about` using custom article aliases.
-- **Unlisted Posts**: Option to keep articles out of the public homepage listing.
-- **Blogroll**: Add links to friends' blogs. The backend automatically checks link availability every 20 minutes.
-- **Comment System**: Reply to comments or moderate them with delete functionality.
-- **Webhook Notifications**: Receive real-time alerts for new comments via configurable webhooks.
-- **Featured Images**: Automatically detect the first image in an article and use it as the cover image in listings.
-- **Tag Parsing**: Input tags like `#Blog #Cloudflare` and have them automatically parsed and displayed.
-- **Type Safety**: End-to-end type safety with shared TypeScript types between client and server via `@rin/api` package.
-- ...and more! Explore all features at https://xeu.life.
-
-## Documentation
-
-### Quick Start
+## Quick Start
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/openRin/Rin.git && cd Rin
-
-# 2. Install dependencies
 bun install
-
-# 3. Configure environment variables
-cp .env.example .env.local
-# Edit .env.local with your own configuration
-
-# 4. Start the development server
+bun run db:migrate:local
 bun run dev
 ```
 
-Visit http://localhost:5173 to start hacking!
+Open `http://localhost:4321` to preview the public site. For the Admin panel in local development, either build & assemble it once (`bun run build:admin && bun run assemble:embedded-admin`) and visit `http://localhost:4321/admin/setup`, or run `bun run dev:admin` alongside `bun run dev`.
 
-### Testing
+## Deploy to Cloudflare (Free Tier)
 
-Run the test suite to ensure everything works:
+Only **Cloudflare Workers**, **D1**, and **Queues** are required—no mandatory environment variables.
 
-```bash
-# Run all tests (client + server)
-bun run test
+The **only official installation and deployment method for users** is **[`openRin/rin-template`](https://github.com/openRin/rin-template)**:
 
-# Run client tests only
-bun run test:client
+1. Create a repository from [`openRin/rin-template`](https://github.com/openRin/rin-template).
+2. Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` under **GitHub Actions → Secrets** (and optionally set `RIN_VERSION` to `release`, `rc`, `alpha`, `nightly`, or source-built `dev`, plus `SITE_DOMAIN` to enable 0-Worker `SITE_BUCKET` **Static Page Cache**).
+3. Run the deploy workflow and visit `/admin/setup`.
 
-# Run server tests only
-bun run test:server
+> Cloning and building `openRin/Rin` (`main` branch, source-only `dev`) is strictly for contributors developing Rin core or built-in plugins.
 
-# Run tests with coverage
-bun run test:coverage
-```
+See [Quick Start](./docs/en_US/guide/quick-start.md), [Deploy Guide](./docs/en_US/guide/deploy.md), and the [Migrating from Rin v0.3.x](./docs/en_US/guide/migration-v0.md) guide for upgrading from the archived `legacy` (`v0.3.2`) branch.
 
-### One-Command Deployment
+---
 
-Deploy both frontend and backend to Cloudflare with a single command:
+## Highlights
 
-```bash
-# Deploy everything (frontend + backend)
-bun run deploy
+- **Blazing Fast at the Edge** — Asset-first Workers Static Assets (0 Worker requests for CSS/JS/fonts/Admin SPA), Sync Micro-JSX SSR paired with Cloudflare PoP cache (`caches.default`) and optional KV L2 cache (`CACHE_KV`) for HTML, feeds, and `/sitemap.xml` (canonical query normalization + O(1) `cache_epoch` invalidation), visibility-gated deduplicated analytics beacons, **D1 Sessions API & Read Replication** (`rin_d1_bm` bookmark propagation), detailed `Server-Timing` diagnostics, 1-RTT D1 batch queries, and zero-Vue vanilla TS Islands (0 JS on static prose pages).
+- **Built-in & Community Themes** — Built-in **Rin Classic** (`@openrin/theme-classic`) with cover image toggles, plus community themes such as **[Shiue](https://github.com/openRin/theme-shiue)** installed via the **Admin GitHub App Plugin Manager** or `RIN_PLUGINS`, configured in a scalable Master-Detail Themes panel.
+- **Rich Markdown** — GitHub-style Callouts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`), Shiki & edge syntax highlighting, KaTeX math, and Mermaid diagrams render cleanly and pass through `sanitizeRenderedHtml` on the Worker.
+- **Modular & Extensible** — Toggleable built-in modules (**Comments** with modal composer & nested replies, **FTS5 Search**, **Moments**, **Friends**, **PV/UV Analytics**, **Analytics Insights** stacked time-series charts with tiered auto-compaction, **AI Summary & One-Click Batch Translation** via Cloudflare Queue, and **Backup & Importer** supporting Markdown, WordPress XML, and native `CompressionStream` Rin `.zip` `rin-export-v2` / `rin-export-v1` archives) plus build-time community modules and published `@openrin/*` npm packages across four channels (`release`, `rc`, `alpha`, `nightly`).
+- **Cloudflare Free-Tier Native & Static Page Cache** — Runs on Worker + D1 + **Cloudflare Queues** (`TASK_QUEUE`, `max_batch_size: 1` within the 10ms CPU / 10k Queue ops/day Free Tier budget, with zero `waitUntil`), native `HTMLRewriter` sanitization, `node:crypto` `scrypt` hashing, and signed R2/S3 uploads. Auto-detects Dashboard-bound **R2** (`MEDIA_BUCKET`), **Workers AI**, **KV**, **Images**, **Rate Limiter**, and **Analytics Engine**, preserving Dashboard bindings across deploys (`scripts/cf-bindings.ts`). Optional **Static Page Cache** (`SITE_BUCKET` strictly isolated from `MEDIA_BUCKET`, with `/assets/*`, `/fonts/*`, and `/admin/*` served directly via free unlimited Workers Static Assets and automatic background HTML refresh when client asset hashes change) pre-renders public pages as static HTML in Cloudflare R2 for static-site speed with **0 Worker requests** and near-zero D1 reads.
+- **Multi-Lingual & Author Experience** — Built-in UI & content localization for `zh-CN`, `zh-TW`, `en`, and `ja` with automatic base-locale fallback when translations are missing, Unicode & auto-numeric-ID slugs, drag-and-drop entry translation ordering, user profile & avatar cropping, zero-CLS global Toast notifications, and modal/popover forms.
 
-# Deploy only backend
-bun run deploy:server
+---
 
-# Deploy only frontend
-bun run deploy:client
-```
+## Common Commands
 
-**Required environment variables:**
+| Command | Description |
+| :--- | :--- |
+| `bun run dev` | Start unified Vite + Wrangler Worker dev server (`openrin dev`) |
+| `bun run dev:admin` | Start standalone Admin SPA Vite dev server (`openrin dev --admin`) |
+| `bun run plugins:sync` | Fetch & generate community plugins configured in `RIN_PLUGINS` |
+| `bun run lint` | Run Biome formatting & lint checks |
+| `bun run check` | Typecheck all workspaces (`TypeScript 7` + `@vue/content-mapper`) |
+| `bun run test` | Run unit & integration tests across packages, web, and scripts |
+| `bun run build` | Sync plugins, build Admin + Web Worker, and assemble embedded `/admin/` |
+| `bun run deploy` | Build and deploy unified Worker, preserve Dashboard bindings, and apply D1 migrations |
 
-- `CLOUDFLARE_API_TOKEN` - Your Cloudflare API token
-- `CLOUDFLARE_ACCOUNT_ID` - Your Cloudflare account ID
+---
 
-**Optional environment variables:**
+## Documentation
 
-- `WORKER_NAME` - Backend worker name (default: `rin-server`)
-- `PAGES_NAME` - Frontend pages name (default: `rin-client`)
-- `DB_NAME` - D1 database name (default: `rin`)
-- `R2_BUCKET_NAME` - R2 bucket name. If set, deploy derives the matching `S3_*` values automatically. If unset, no bucket is auto-selected.
-
-The deployment script will automatically:
-
-- Create D1 database if it doesn't exist
-- Derive `S3_*` storage settings from `R2_BUCKET_NAME` only when it is explicitly set
-- Deploy backend to Workers
-- Build and deploy frontend to Pages
-- Run database migrations
-
-### GitHub Actions Workflows
-
-The repository includes several automated workflows:
-
-- **`ci.yml`** - Runs type checking and formatting validation on every push/PR
-- **`test.yml`** - Runs comprehensive tests (server + client) with coverage reporting
-- **`build.yml`** - Builds the project and triggers deployment
-- **`deploy.yml`** - Deploys to Cloudflare Pages and Workers
-
-**Required secrets (Repository Settings → Secrets and variables → Actions):**
-
-- `CLOUDFLARE_API_TOKEN` - Your Cloudflare API token with Workers and Pages permissions
-- `CLOUDFLARE_ACCOUNT_ID` - Your Cloudflare account ID
-
-**Optional configuration (Repository Settings → Secrets and variables → Variables):**
-
-- `WORKER_NAME`, `PAGES_NAME`, `DB_NAME` - Resource names
-- `NAME`, `DESCRIPTION`, `AVATAR` - Site configuration
-- `R2_BUCKET_NAME` - Specific R2 bucket to use
-
-Full documentation is available at https://docs.openrin.org.
-
-## Community & Support
-
-- Join our https://discord.gg/JWbSTHvAPN for discussions and help.
-- Follow updates on https://t.me/openRin.
-- Found a bug or have a feature request? Please open an issue on GitHub.
-
-## Star History
-
-<a href="https://star-history.dera.page/#openRin/Rin&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=openRin/Rin&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=openRin/Rin&type=Date" />
-   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=openRin/Rin&type=Date" />
- </picture>
-</a>
-
-## Contributing
-
-We welcome contributions of all kinds—code, documentation, design, and ideas. Please check out our [contributing guidelines](https://docs.openrin.org/en/guide/contribution.html) and join us in building Rin together!
-
-## License
-
-```
-MIT License
-
-Copyright (c) 2024 Xeu
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
+- [Documentation Index](./docs/en_US/index.md)
+- [Quick Start](./docs/en_US/guide/quick-start.md)
+- [Deploy Guide](./docs/en_US/guide/deploy.md)
+- [Migrating from Rin v0.3.x](./docs/en_US/guide/migration-v0.md)
+- [API Tokens & MCP Server](./docs/en_US/guide/api-and-mcp.md)
+- [Community Plugins & Themes (`RIN_PLUGINS`)](./docs/en_US/guide/plugins.md)
+- [Static Page Cache](./docs/en_US/r2-mirror.md)
+- [Architecture](./docs/en_US/architecture.md)
+- [Contributing](./CONTRIBUTING.md)
+- [Security Policy](./SECURITY.md)
+- [License (MIT)](./LICENSE)

@@ -1,0 +1,1362 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { ThemeSettingValues } from "@openrin/contracts/lite";
+import { createTranslator, registerTranslations } from "@openrin/i18n";
+import { renderHtmlDocument } from "@openrin/jsx";
+import {
+  buildThemeNavItems,
+  resolveThemeSettings,
+  type ThemeSiteViewModel,
+} from "@openrin/theme-sdk";
+import { buildTocTree } from "../components/ClassicToc.tsx";
+import { isLongCoverlessSummary } from "../components/FeedCard.tsx";
+import { themeClassic } from "../index.ts";
+import { isCoverDuplicatedInProse } from "../pages/Entry.tsx";
+import { BODY_ENHANCE_SCRIPT, HEAD_THEME_SCRIPT } from "../scripts/enhance.ts";
+import { themeClassicSettingsSchema } from "../settings.ts";
+import { resolveClassicPalette } from "../theme-color.ts";
+
+registerTranslations("en", {
+  search: { title: "Search", subtitle: "Full-text search" },
+  friends: {
+    title: "Friends",
+    subtitle: "Independent sites and creators",
+    empty: "No friend links yet.",
+  },
+});
+
+function createTestSite(overrides: ThemeSettingValues = {}): ThemeSiteViewModel {
+  return {
+    siteName: "Rin Classic",
+    siteDescription: "A fast blog",
+    siteAvatar: "/avatar.png",
+    initialized: true,
+    embeddedAdminEnabled: true,
+    locale: "en",
+    defaultLocale: "en",
+    enabledLocales: ["en"],
+    localeLinks: [{ locale: "en", label: "English", href: "/", active: true }],
+    navItems: [{ label: "Home", href: "/", active: true }],
+    modules: {
+      tags: true,
+      comments: true,
+      search: true,
+      moments: true,
+      friends: true,
+      analytics: true,
+      "analytics-insights": true,
+      "ai-summary": true,
+      importer: false,
+      notifications: true,
+      mcp: true,
+    },
+    themeSettings: resolveThemeSettings(themeClassicSettingsSchema, overrides),
+    t: createTranslator("en"),
+  };
+}
+
+describe("@openrin/theme-classic settings and palette", () => {
+  test("provides authentic Rin Classic defaults and validates overrides cleanly", () => {
+    const defaults = resolveThemeSettings(themeClassicSettingsSchema, {});
+    expect(defaults.accentColor).toBe("#fc466b");
+    expect(defaults.headerLayout).toBe("classic");
+    expect(defaults.headerBehavior).toBe("fixed");
+    expect(defaults.feedLayout).toBe("list");
+    expect(defaults.feedCardVariant).toBe("default");
+    expect(defaults.showCoverInList).toBe(true);
+    expect(defaults.showCoverInEntry).toBe(false);
+
+    const overridden = resolveThemeSettings(themeClassicSettingsSchema, {
+      accentColor: "#336699",
+      headerLayout: "compact",
+      headerBehavior: "reveal",
+      feedLayout: "masonry",
+      feedCardVariant: "editorial",
+    });
+    expect(overridden.accentColor).toBe("#336699");
+    expect(overridden.headerLayout).toBe("compact");
+    expect(overridden.headerBehavior).toBe("reveal");
+    expect(overridden.feedLayout).toBe("masonry");
+    expect(overridden.feedCardVariant).toBe("editorial");
+
+    const invalid = resolveThemeSettings(themeClassicSettingsSchema, {
+      accentColor: "not-a-color",
+      headerLayout: "unknown",
+      headerBehavior: "invalid",
+      feedCardVariant: "bad",
+    });
+    expect(invalid.accentColor).toBe("#fc466b");
+    expect(invalid.headerLayout).toBe("classic");
+    expect(invalid.headerBehavior).toBe("fixed");
+    expect(invalid.feedCardVariant).toBe("default");
+  });
+
+  test("resolves palette RGB and darkened hover/active shades safely", () => {
+    const defaultPalette = resolveClassicPalette(undefined);
+    expect(defaultPalette).toEqual({
+      theme: "#fc466b",
+      themeRgb: "252 70 107",
+      hover: "#b0314b",
+      active: "#972a40",
+    });
+
+    const invalidPalette = resolveClassicPalette("red; } body { display: none");
+    expect(invalidPalette.theme).toBe("#fc466b");
+
+    const customPalette = resolveClassicPalette("#646464");
+    expect(customPalette.themeRgb).toBe("100 100 100");
+    expect(customPalette.hover).toBe("#464646");
+    expect(customPalette.active).toBe("#3c3c3c");
+  });
+
+  test("renders header variants (classic/compact, fixed/static/reveal) and Home/Entry accurately", async () => {
+    const site = createTestSite();
+    const render = { origin: "https://rin.example", pathname: "/" };
+
+    const homeHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site, entries: [], total: 0, page: 1, pageSize: 10 },
+        slots: { headerActions: <span data-slot="header-actions" /> },
+        render,
+      }),
+    );
+    expect(homeHtml.startsWith("<!doctype html>")).toBe(true);
+    expect(homeHtml).toContain('href="https://rin.example/"');
+    expect(homeHtml).toContain('data-slot="header-actions"');
+    expect(homeHtml).toContain('data-behavior="fixed"');
+    expect(homeHtml).toContain('class="classic-desktop-bar"');
+    expect(homeHtml).toContain('pref === "dark" || (pref === "auto" && window.matchMedia');
+
+    const compactSite = createTestSite({ headerLayout: "compact", headerBehavior: "reveal" });
+    const compactHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site: compactSite, entries: [], total: 0, page: 1, pageSize: 10 },
+        slots: {},
+        render,
+      }),
+    );
+    expect(compactHtml).toContain('data-behavior="reveal"');
+    expect(compactHtml).toContain('class="classic-header-glow"');
+    expect(compactHtml).toContain('class="classic-compact-desktop"');
+
+    const editorialSite = createTestSite({ feedLayout: "masonry", feedCardVariant: "editorial" });
+    const editorialHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: {
+          site: editorialSite,
+          entries: [
+            {
+              id: 1,
+              slug: "editorial-post",
+              type: "post",
+              status: "published",
+              pinned: true,
+              listed: true,
+              coverImage: "/cover.jpg",
+              publishedAt: "2026-12-15T00:00:00Z",
+              updatedAt: "2026-12-15T00:00:00Z",
+              author: { id: 1, username: "xeu", displayName: "Xeu", avatarUrl: null },
+              tags: [{ id: 1, slug: "tech", name: "Tech" }],
+              locale: "en",
+              requestedLocale: "en",
+              isFallbackLocale: false,
+              availableLocales: ["en"],
+              title: "Editorial Title",
+              summary: "Editorial Summary",
+              aiSummary: null,
+              readingTimeMinutes: 3,
+            },
+          ],
+          total: 1,
+          page: 1,
+          pageSize: 10,
+        },
+        slots: {},
+        render,
+      }),
+    );
+    expect(editorialHtml).toContain('class="rin-grid classic-feed-grid"');
+    expect(editorialHtml).not.toContain('class="rin-masonry"');
+    expect(editorialHtml).toContain('class="classic-card is-editorial"');
+
+    const entryHtml = await renderHtmlDocument(
+      themeClassic.pages.Entry!({
+        model: {
+          site,
+          entry: {
+            id: 1,
+            slug: "hello",
+            type: "post",
+            status: "published",
+            pinned: false,
+            locale: "en",
+            requestedLocale: "en",
+            isFallbackLocale: false,
+            availableLocales: ["en"],
+            title: "Hello <World>",
+            summary: "Summary",
+            renderedHtml: "<p>Trusted <strong>body</strong></p>",
+            contentMd: "Trusted **body**",
+            renderVersion: 1,
+            renderMode: "browser-full",
+            listed: true,
+            toc: [],
+            features: { hasCode: false, hasMath: false, hasMermaid: false, hasImages: false },
+            readingTimeMinutes: 1,
+            aiSummary: null,
+            coverImage: null,
+            tags: [],
+            author: { id: 1, username: "xeu", displayName: "Xeu", avatarUrl: null },
+            publishedAt: "2026-12-15T00:00:00Z",
+            updatedAt: "2026-12-15T00:00:00Z",
+          },
+          stats: { entryId: 1, pv: 5, uv: 3 },
+          comments: [],
+        },
+        slots: {
+          entryMeta: <span data-slot="meta">5 views</span>,
+          afterContent: <section data-slot="after">Comments</section>,
+        },
+        render: { origin: "https://rin.example", pathname: "/post/hello" },
+      }),
+    );
+    expect(entryHtml).toContain("Hello &lt;World&gt;");
+    expect(entryHtml).toContain("<p>Trusted <strong>body</strong></p>");
+    expect(entryHtml).toContain("classic-entry-meta");
+    expect(entryHtml).toContain('data-slot="meta"');
+    expect(entryHtml).toContain('data-slot="after"');
+  });
+
+  function readClassicLessBundle(): string {
+    const stylesDir = resolve(import.meta.dir, "../styles");
+    const entry = readFileSync(resolve(stylesDir, "classic.less"), "utf8");
+    return entry.replace(/@import\s+"\.\/([^"]+)";/g, (_, file: string) =>
+      readFileSync(resolve(stylesDir, file), "utf8"),
+    );
+  }
+
+  test("classic.less uses 3-track centered header grid and anvil animation", () => {
+    const less = readClassicLessBundle();
+    expect(less).toContain("grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)");
+    expect(less).toContain("@keyframes rinClassicAnvil");
+    expect(less).toContain("system-ui");
+    expect(less).not.toContain("/fonts/cantarell-latin-400.woff2");
+  });
+
+  test("Friends switches layout cleanly with/without noticeHtml and Search omits verbose header", async () => {
+    const site = createTestSite();
+    const render = { origin: "https://rin.example", pathname: "/friends" };
+
+    const plainFriendsHtml = await renderHtmlDocument(
+      themeClassic.pages.Friends!({
+        model: { site, friends: [], noticeHtml: "" },
+        slots: { friendApply: <span data-slot="apply-btn" /> },
+        render,
+      }),
+    );
+    expect(plainFriendsHtml).toContain('data-slot="apply-btn"');
+    expect(plainFriendsHtml).not.toContain("classic-friend-notice");
+
+    const noticeFriendsHtml = await renderHtmlDocument(
+      themeClassic.pages.Friends!({
+        model: { site, friends: [], noticeHtml: "<p>Mutual links only.</p>" },
+        slots: { friendApply: <span data-slot="apply-btn" /> },
+        render,
+      }),
+    );
+    expect(noticeFriendsHtml).toContain("classic-friend-notice");
+    expect(noticeFriendsHtml).toContain("<p>Mutual links only.</p>");
+    expect(noticeFriendsHtml).toContain('data-slot="apply-btn"');
+
+    const searchHtml = await renderHtmlDocument(
+      themeClassic.pages.Search!({
+        model: { site, initialQuery: "" },
+        slots: { searchIsland: <div data-slot="search-island" /> },
+        render: { origin: "https://rin.example", pathname: "/search" },
+      }),
+    );
+    expect(searchHtml).toContain('<h1 class="sr-only">Search</h1>');
+    expect(searchHtml).not.toContain("classic-page-header");
+    expect(searchHtml).toContain('data-slot="search-island"');
+
+    const unsetFaviconHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site: { ...site, siteFavicon: "" }, entries: [], total: 0, page: 1, pageSize: 10 },
+        slots: {},
+        render: { origin: "https://rin.example", pathname: "/" },
+      }),
+    );
+    expect(unsetFaviconHtml).toContain('<link rel="icon" href="data:,"/>');
+    expect(unsetFaviconHtml).not.toContain("/favicon.png");
+
+    const faviconSite = {
+      ...site,
+      siteFavicon: "https://cdn.example/icon.webp",
+      footerHtml: '<p><a href="/icp">ICP 123456</a></p>',
+    };
+    const faviconHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site: faviconSite, entries: [], total: 0, page: 1, pageSize: 10 },
+        slots: {},
+        render: { origin: "https://rin.example", pathname: "/" },
+      }),
+    );
+    expect(faviconHtml).toContain(
+      '<link rel="icon" href="https://cdn.example/icon.webp" type="image/webp"/>',
+    );
+    expect(faviconHtml).toContain(
+      '<link rel="apple-touch-icon" href="https://cdn.example/icon.webp"/>',
+    );
+    // Footer row must be a <div> (not <p>) so HTML5 does not auto-close <p> before <details>.
+    expect(faviconHtml).toContain('<div class="rin-row"');
+    expect(faviconHtml).not.toMatch(
+      /<footer class="classic-footer[^>]*">[\s\S]*?<p class="rin-row"/,
+    );
+    expect(faviconHtml).toContain(
+      '<div class="classic-footer-custom"><p><a href="/icp">ICP 123456</a></p></div>',
+    );
+  });
+
+  test("respects showCoverInList and showCoverInEntry theme settings", async () => {
+    const render = { origin: "https://rin.example", pathname: "/" };
+    const sampleEntry = {
+      id: 1,
+      slug: "cover-test",
+      type: "post" as const,
+      status: "published" as const,
+      pinned: false,
+      listed: true,
+      coverImage: "https://rin.example/blob/cover.png",
+      publishedAt: "2026-12-15T00:00:00.000Z",
+      updatedAt: "2026-12-15T00:00:00.000Z",
+      author: { id: 1, username: "admin", displayName: "Admin", avatarUrl: null },
+      tags: [],
+      locale: "en" as const,
+      requestedLocale: "en" as const,
+      isFallbackLocale: false,
+      availableLocales: ["en" as const],
+      title: "Cover Test",
+      summary: "Summary",
+      aiSummary: null,
+      readingTimeMinutes: 1,
+    };
+
+    const defaultSite = createTestSite();
+    const shownSite = createTestSite({ showCoverInList: true, showCoverInEntry: true });
+    const hiddenSite = createTestSite({ showCoverInList: false, showCoverInEntry: false });
+
+    const homeShown = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site: shownSite, entries: [sampleEntry], total: 1, page: 1, pageSize: 10 },
+        slots: {},
+        render,
+      }),
+    );
+    const homeHidden = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site: hiddenSite, entries: [sampleEntry], total: 1, page: 1, pageSize: 10 },
+        slots: {},
+        render,
+      }),
+    );
+    expect(homeShown).toContain("classic-card-cover");
+    expect(homeHidden).not.toContain("classic-card-cover");
+
+    const entryModel = {
+      ...sampleEntry,
+      contentMd: "Hello",
+      renderedHtml: "<p>Hello</p>",
+      toc: [],
+      features: { hasCode: false, hasMath: false, hasMermaid: false, hasImages: false },
+      renderVersion: 2,
+      renderMode: "browser-full" as const,
+    };
+    const entryDefault = await renderHtmlDocument(
+      themeClassic.pages.Entry!({
+        model: {
+          site: defaultSite,
+          entry: entryModel,
+          stats: { entryId: 1, pv: 0, uv: 0 },
+          comments: [],
+        },
+        slots: {},
+        render,
+      }),
+    );
+    const entryShown = await renderHtmlDocument(
+      themeClassic.pages.Entry!({
+        model: {
+          site: shownSite,
+          entry: entryModel,
+          stats: { entryId: 1, pv: 0, uv: 0 },
+          comments: [],
+        },
+        slots: {},
+        render,
+      }),
+    );
+    const entryHidden = await renderHtmlDocument(
+      themeClassic.pages.Entry!({
+        model: {
+          site: hiddenSite,
+          entry: entryModel,
+          stats: { entryId: 1, pv: 0, uv: 0 },
+          comments: [],
+        },
+        slots: {},
+        render,
+      }),
+    );
+    expect(entryDefault).not.toContain("classic-entry-cover");
+    expect(entryShown).toContain("classic-entry-cover");
+    expect(entryHidden).not.toContain("classic-entry-cover");
+  });
+
+  test("adds is-svg-invert class for SVG siteAvatar unless invertSvgLogoInDark is false", async () => {
+    const render = { origin: "https://rin.example", pathname: "/" };
+    const svgSite = {
+      ...createTestSite({ invertSvgLogoInDark: true }),
+      siteAvatar: "/blob/uploads/logo.svg",
+    };
+    const svgHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site: svgSite, entries: [], total: 0, page: 1, pageSize: 10 },
+        slots: {},
+        render,
+      }),
+    );
+    expect(svgHtml).toContain("classic-brand-avatar");
+    expect(svgHtml).toContain("is-svg-invert");
+
+    const noInvertSite = {
+      ...createTestSite({ invertSvgLogoInDark: false }),
+      siteAvatar: "/blob/uploads/logo.svg",
+    };
+    const noInvertHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site: noInvertSite, entries: [], total: 0, page: 1, pageSize: 10 },
+        slots: {},
+        render,
+      }),
+    );
+    expect(noInvertHtml).not.toContain("is-svg-invert");
+  });
+
+  test("gates admin entry links on showAdminEntry while keeping triple-click secret admin marker and collapsible TOC", async () => {
+    const render = { origin: "https://rin.example", pathname: "/" };
+    const hiddenAdminSite = createTestSite({ showAdminEntry: false });
+    const homeHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site: hiddenAdminSite, entries: [], total: 0, page: 1, pageSize: 10 },
+        slots: {},
+        render,
+      }),
+    );
+    expect(homeHtml).not.toContain('href="/admin/"');
+    expect(homeHtml).toContain('data-classic-secret-admin="/admin/"');
+
+    const entryHtml = await renderHtmlDocument(
+      themeClassic.pages.Entry!({
+        model: {
+          site: hiddenAdminSite,
+          entry: {
+            id: 1,
+            slug: "toc-post",
+            type: "post",
+            status: "published",
+            pinned: false,
+            listed: true,
+            coverImage: null,
+            publishedAt: "2026-12-15T00:00:00Z",
+            updatedAt: "2026-12-15T00:00:00Z",
+            author: { id: 1, username: "xeu", displayName: "Xeu", avatarUrl: null },
+            tags: [],
+            locale: "en",
+            requestedLocale: "en",
+            isFallbackLocale: false,
+            availableLocales: ["en"],
+            title: "TOC Post",
+            summary: "",
+            aiSummary: null,
+            readingTimeMinutes: 2,
+            contentMd: "## Parent\n### Child",
+            renderedHtml: '<h2 id="parent">Parent</h2><h3 id="child">Child</h3>',
+            toc: [
+              { id: "parent", text: "Parent", depth: 2 },
+              { id: "child", text: "Child", depth: 3 },
+            ],
+            features: { hasCode: false, hasMath: false, hasMermaid: false, hasImages: false },
+            renderVersion: 2,
+            renderMode: "browser-full",
+          },
+          stats: { entryId: 1, pv: 0, uv: 0 },
+          comments: [],
+        },
+        slots: {},
+        render,
+      }),
+    );
+    expect(entryHtml).toContain('class="classic-toc-item classic-toc-group"');
+    expect(entryHtml).toContain('class="classic-toc-toggle"');
+    expect(entryHtml).toContain('aria-expanded="true"');
+    expect(entryHtml).toContain('href="#child"');
+  });
+
+  test("renders recursive L1-L6 TOC tree with desktop first-branch default open and valid inline scripts", async () => {
+    const toc = [
+      { id: "h1", text: "Chapter 1", depth: 1 },
+      { id: "h2", text: "Section 1.1", depth: 2 },
+      { id: "h3", text: "Sub 1.1.1", depth: 3 },
+      { id: "h4", text: "Detail 1.1.1.1", depth: 4 },
+      { id: "h5", text: "Note 1.1.1.1.1", depth: 5 },
+      { id: "h6", text: "Fine 1.1.1.1.1.1", depth: 6 },
+      { id: "h1-2", text: "Chapter 2", depth: 1 },
+      { id: "h2-2", text: "Section 2.1", depth: 2 },
+    ];
+    const tree = buildTocTree(toc);
+    expect(tree).toHaveLength(2);
+    expect(tree[0]?.level).toBe(1);
+    expect(tree[0]?.children[0]?.children[0]?.children[0]?.children[0]?.children[0]?.level).toBe(6);
+
+    const site = createTestSite();
+    const html = await renderHtmlDocument(
+      themeClassic.pages.Entry!({
+        model: {
+          site,
+          entry: {
+            id: 2,
+            slug: "deep-toc",
+            type: "post",
+            status: "published",
+            pinned: false,
+            listed: true,
+            coverImage: null,
+            publishedAt: "2026-12-15T00:00:00Z",
+            updatedAt: "2026-12-15T00:00:00Z",
+            author: { id: 1, username: "xeu", displayName: "Xeu", avatarUrl: null },
+            tags: [],
+            locale: "en",
+            requestedLocale: "en",
+            isFallbackLocale: false,
+            availableLocales: ["en"],
+            title: "Deep TOC",
+            summary: "",
+            aiSummary: null,
+            readingTimeMinutes: 3,
+            contentMd: "# Chapter 1",
+            renderedHtml: '<h1 id="h1">Chapter 1</h1>',
+            toc,
+            features: { hasCode: false, hasMath: false, hasMermaid: false, hasImages: false },
+            renderVersion: 2,
+            renderMode: "browser-full",
+          },
+          stats: { entryId: 2, pv: 0, uv: 0 },
+          comments: [],
+        },
+        slots: {},
+        render: { origin: "https://rin.example", pathname: "/post/deep-toc" },
+      }),
+    );
+
+    for (let level = 1; level <= 6; level += 1) {
+      expect(html).toContain(`data-level="${level}"`);
+    }
+    const desktopSection = html.split('<aside class="classic-desktop-toc"')[1] ?? "";
+    expect(desktopSection).toContain('class="classic-toc-item classic-toc-group"');
+    expect(desktopSection).toContain('class="classic-toc-toggle"');
+    expect(desktopSection).toContain('class="classic-toc-spacer-icon"');
+    expect(desktopSection.match(/data-open="true"/g)?.length).toBe(1);
+    expect(desktopSection.match(/aria-expanded="true"/g)?.length).toBe(1);
+    expect(desktopSection.match(/data-open="false"/g)?.length).toBeGreaterThanOrEqual(5);
+    expect(desktopSection.match(/aria-expanded="false"/g)?.length).toBeGreaterThanOrEqual(5);
+
+    expect(() => new Function(HEAD_THEME_SCRIPT)).not.toThrow();
+    expect(() => new Function(BODY_ENHANCE_SCRIPT)).not.toThrow();
+  });
+
+  test("renders centered 3-column pagination grid on first and last pages", async () => {
+    const site = createTestSite();
+    const render = { origin: "https://rin.example", pathname: "/" };
+    const sampleEntry = {
+      id: 1,
+      slug: "hello-world",
+      type: "post" as const,
+      status: "published" as const,
+      listed: true,
+      author: { id: 1, username: "xeu", displayName: "Xeu", avatarUrl: null },
+      locale: "en" as const,
+      requestedLocale: "en" as const,
+      isFallbackLocale: false,
+      availableLocales: ["en" as const],
+      title: "Hello World",
+      summary: "Summary",
+      aiSummary: null,
+      coverImage: null,
+      publishedAt: "2026-12-15T00:00:00Z",
+      updatedAt: "2026-12-15T00:00:00Z",
+      readingTimeMinutes: 1,
+      pinned: false,
+      tags: [],
+    };
+
+    const page1Html = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site, entries: [sampleEntry], total: 20, page: 1, pageSize: 10 },
+        slots: {},
+        render,
+      }),
+    );
+    expect(page1Html).toContain('<nav class="classic-pagination" aria-label="Pagination">');
+    expect(page1Html).not.toContain("classic-pagination-prev");
+    expect(page1Html).toContain("classic-pagination-info");
+    expect(page1Html).toContain("classic-pagination-next");
+
+    const page2Html = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site, entries: [sampleEntry], total: 20, page: 2, pageSize: 10 },
+        slots: {},
+        render: { origin: "https://rin.example", pathname: "/page/2" },
+      }),
+    );
+    expect(page2Html).toContain('<nav class="classic-pagination" aria-label="Pagination">');
+    expect(page2Html).toContain("classic-pagination-prev");
+    expect(page2Html).toContain("classic-pagination-info");
+    expect(page2Html).not.toContain("classic-pagination-next");
+
+    const classicLess = readClassicLessBundle();
+    expect(classicLess).toMatch(
+      /\.classic-pagination\s*\{[^}]*grid-template-columns:\s*1fr auto 1fr;/,
+    );
+    expect(classicLess).toMatch(/\.classic-pagination-info\s*\{[^}]*grid-column:\s*2;/);
+  });
+
+  test("renders target=_blank and rel=noopener noreferrer for external nav items", async () => {
+    const site = {
+      ...createTestSite(),
+      navItems: [
+        { label: "Home", href: "/", active: true },
+        { label: "GitHub", href: "https://github.com/openRin/Rin", external: true },
+      ],
+    };
+    const html = await renderHtmlDocument(
+      themeClassic.Layout({
+        site,
+        render: { origin: "https://rin.example", pathname: "/" },
+      }),
+    );
+    expect(html).toContain(
+      'href="https://github.com/openRin/Rin" target="_blank" rel="noopener noreferrer"',
+    );
+    expect(html).not.toContain('href="/" target="_blank"');
+  });
+
+  test("renders balanced 2-column CSS grid, 16:9 covers, and crisp coverless/minimal cards without hollow spacers (#604)", async () => {
+    const render = { origin: "https://rin.example", pathname: "/" };
+    const baseEntry = {
+      type: "post" as const,
+      status: "published" as const,
+      pinned: false,
+      listed: true,
+      publishedAt: "2026-12-15T00:00:00Z",
+      updatedAt: "2026-12-16T00:00:00Z",
+      author: { id: 1, username: "xeu", displayName: "Xeu", avatarUrl: null },
+      locale: "en" as const,
+      requestedLocale: "en" as const,
+      isFallbackLocale: false,
+      availableLocales: ["en" as const],
+      aiSummary: null,
+      readingTimeMinutes: 2,
+    };
+
+    const coveredEntry = {
+      ...baseEntry,
+      id: 1,
+      slug: "with-cover",
+      title: "Post With Cover",
+      summary: "Short summary.",
+      coverImage: "https://rin.example/cover.webp",
+      tags: [
+        { id: 1, slug: "t1", name: "Tag1" },
+        { id: 2, slug: "t2", name: "Tag2" },
+        { id: 3, slug: "t3", name: "Tag3" },
+        { id: 4, slug: "t4", name: "Tag4" },
+        { id: 5, slug: "t5", name: "Tag5" },
+      ],
+    };
+    const coverlessEntry = {
+      ...baseEntry,
+      id: 2,
+      slug: "hello-world",
+      title: "Hello World",
+      summary: "",
+      coverImage: null,
+      tags: [],
+    };
+
+    const gridSite = createTestSite({ feedLayout: "masonry", showCoverInList: true });
+    const mixedHomeHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: {
+          site: gridSite,
+          entries: [coveredEntry, coverlessEntry],
+          total: 2,
+          page: 1,
+          pageSize: 10,
+        },
+        slots: {},
+        render,
+      }),
+    );
+
+    expect(mixedHomeHtml).toContain('class="rin-grid classic-feed-grid"');
+    expect(mixedHomeHtml).not.toContain("rin-masonry");
+    expect(mixedHomeHtml).toContain('class="classic-card"');
+    expect(mixedHomeHtml).toContain('class="classic-card is-coverless"');
+    expect(mixedHomeHtml).not.toContain("is-placeholder");
+    expect(mixedHomeHtml).not.toContain("classic-card-summary is-empty");
+    expect(mixedHomeHtml).not.toContain("classic-card-tags is-empty");
+    expect(mixedHomeHtml).toContain("Tag4");
+    expect(mixedHomeHtml).not.toContain("Tag5");
+
+    const minimalHomeHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: {
+          site: gridSite,
+          entries: [coverlessEntry],
+          total: 1,
+          page: 1,
+          pageSize: 10,
+        },
+        slots: {},
+        render,
+      }),
+    );
+    expect(minimalHomeHtml).not.toContain("classic-card-cover");
+    expect(minimalHomeHtml).not.toContain("is-placeholder");
+    expect(minimalHomeHtml).not.toContain("classic-card-summary");
+    expect(minimalHomeHtml).not.toContain("classic-card-tags");
+
+    const tagDetailHtml = await renderHtmlDocument(
+      themeClassic.pages.TagDetail!({
+        model: {
+          site: gridSite,
+          tagName: "Tech",
+          entries: [coveredEntry, coverlessEntry],
+        },
+        slots: {},
+        render: { origin: "https://rin.example", pathname: "/tags/tech" },
+      }),
+    );
+    expect(tagDetailHtml).toContain('class="rin-grid classic-feed-grid"');
+    expect(tagDetailHtml).toContain('class="classic-card is-coverless"');
+    expect(tagDetailHtml).not.toContain("is-placeholder");
+
+    // Single-column list mode also renders crisp cards with zero empty spacers
+    const listSite = createTestSite({ feedLayout: "list", showCoverInList: true });
+    const singleColHomeHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: {
+          site: listSite,
+          entries: [coveredEntry, coverlessEntry],
+          total: 2,
+          page: 1,
+          pageSize: 10,
+        },
+        slots: {},
+        render,
+      }),
+    );
+    expect(singleColHomeHtml).not.toContain("classic-feed-grid");
+    expect(singleColHomeHtml).not.toContain("is-placeholder");
+    expect(singleColHomeHtml).not.toContain("classic-card-summary is-empty");
+    expect(singleColHomeHtml).not.toContain("classic-card-tags is-empty");
+    expect(singleColHomeHtml).toContain("classic-card-cover");
+    expect(singleColHomeHtml).toContain("Short summary.");
+
+    const classicLess = readClassicLessBundle();
+    expect(classicLess).toContain("grid-template-columns: repeat(2, minmax(0, 1fr));");
+    expect(classicLess).toContain("align-items: stretch;");
+    expect(classicLess).toContain("aspect-ratio: 16 / 9;");
+    expect(classicLess).toContain("-webkit-line-clamp: 2;");
+    expect(classicLess).toContain("-webkit-line-clamp: 3;");
+    expect(classicLess).toContain("-webkit-line-clamp: 9;");
+    expect(classicLess).not.toContain("max-height: 20rem;");
+    expect(classicLess).not.toContain("min-height: calc(1.35em * 2);");
+    expect(classicLess).not.toContain("height: calc(1.65em * 3);");
+    expect(classicLess).not.toContain("is-placeholder");
+  });
+
+  test("mobile menu keeps settings gear icon for /admin/ without duplicate text nav link (#605)", async () => {
+    const render = { origin: "https://rin.example", pathname: "/" };
+
+    for (const headerLayout of ["classic", "compact"] as const) {
+      const site = createTestSite({ headerLayout, showAdminEntry: true });
+      const html = await renderHtmlDocument(
+        themeClassic.Layout({
+          site,
+          render,
+        }),
+      );
+      const mobileMenuMatch = html.match(
+        /<section id="classic-[^"]+-mobile-menu" class="classic-mobile-menu[^"]*"[\s\S]*?<\/section>/,
+      );
+      expect(mobileMenuMatch).not.toBeNull();
+      const mobileMenuHtml = mobileMenuMatch?.[0] ?? "";
+      expect(mobileMenuHtml).toContain('href="/admin/"');
+      expect(mobileMenuHtml).toMatch(/<a href="\/admin\/"[^>]*class="classic-circle-btn/);
+      expect(mobileMenuHtml).not.toContain('<a href="/admin/" class="classic-mobile-link">');
+    }
+  });
+
+  test("renders universal layout slots cleanly and emits zero wrapper DOM when empty", async () => {
+    const site = createTestSite();
+    const emptyHtml = await renderHtmlDocument(
+      themeClassic.Layout({
+        site,
+        render: { origin: "https://rin.example", pathname: "/" },
+        children: <p>Main</p>,
+      }),
+    );
+    expect(emptyHtml).not.toContain("rin-slot-banner");
+    expect(emptyHtml).not.toContain("rin-slot-layout");
+    expect(emptyHtml).not.toContain("rin-slot-before-main");
+    expect(emptyHtml).not.toContain("rin-slot-after-main");
+    expect(emptyHtml).not.toContain("rin-slot-footer-extra");
+
+    const slottedHtml = await renderHtmlDocument(
+      themeClassic.Layout({
+        site,
+        render: {
+          origin: "https://rin.example",
+          pathname: "/",
+          pageBanner: <div>TopNotice</div>,
+          pageBeforeMain: <div>TopAd</div>,
+          pageSidebarLeft: <div>LeftRail</div>,
+          pageSidebarRight: <div>RightRail</div>,
+          pageAfterMain: <div>BottomAd</div>,
+          footerExtra: <div>FooterSponsor</div>,
+        } as never,
+        children: <p>Main</p>,
+      }),
+    );
+    expect(slottedHtml).toContain("rin-slot-banner");
+    expect(slottedHtml).toContain("TopNotice");
+    expect(slottedHtml).toContain('data-has-left="true"');
+    expect(slottedHtml).toContain('data-has-right="true"');
+    expect(slottedHtml).toContain("LeftRail");
+    expect(slottedHtml).toContain("RightRail");
+    expect(slottedHtml).toContain("TopAd");
+    expect(slottedHtml).toContain("BottomAd");
+    expect(slottedHtml).toContain("FooterSponsor");
+  });
+
+  test("renders custom footerHtml before footerExtra and copyright/RSS/Admin row (#608)", async () => {
+    const site = {
+      ...createTestSite(),
+      footerHtml: '<p><a href="/icp">ICP 123456</a></p>',
+    };
+    const html = await renderHtmlDocument(
+      themeClassic.Layout({
+        site,
+        render: {
+          origin: "https://rin.example",
+          pathname: "/",
+          footerExtra: <span>ExtraSlot</span>,
+        },
+        children: <p>Main</p>,
+      }),
+    );
+
+    const footerMatch = html.match(/<footer class="classic-footer[^"]*">[\s\S]*?<\/footer>/);
+    expect(footerMatch).not.toBeNull();
+    const footerHtml = footerMatch?.[0] ?? "";
+    const customIdx = footerHtml.indexOf("classic-footer-custom");
+    const extraIdx = footerHtml.indexOf("rin-slot-footer-extra");
+    const copyrightIdx = footerHtml.indexOf("Powered by");
+    const modeIdx = footerHtml.indexOf("classic-mode-switch");
+
+    expect(customIdx).toBeGreaterThan(-1);
+    expect(extraIdx).toBeGreaterThan(customIdx);
+    expect(copyrightIdx).toBeGreaterThan(extraIdx);
+    expect(modeIdx).toBeGreaterThan(copyrightIdx);
+  });
+
+  test("renders nav icons, iconOnly accessibility, and CSS hover tooltips across desktop and mobile (#609)", async () => {
+    const svg = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>';
+    const navItems = [
+      { label: "Home", href: "/", active: true },
+      {
+        label: "GitHub",
+        href: "https://github.com/openRin/Rin",
+        external: true,
+        iconSvg: svg,
+        iconOnly: true,
+        tooltip: "Source Code",
+      },
+      {
+        label: "Sponsors",
+        href: "/sponsors",
+        iconUrl: "https://cdn.example/heart.svg",
+        tooltip: "Support Rin",
+      },
+    ];
+
+    for (const headerLayout of ["classic", "compact"] as const) {
+      const site = { ...createTestSite({ headerLayout }), navItems };
+      const html = await renderHtmlDocument(
+        themeClassic.Layout({
+          site,
+          render: { origin: "https://rin.example", pathname: "/" },
+        }),
+      );
+
+      const desktopNavRe =
+        headerLayout === "classic"
+          ? /<nav class="classic-nav-pill[^"]*"[\s\S]*?<\/nav>/
+          : /<nav class="classic-nav-compact[^"]*"[\s\S]*?<\/nav>/;
+      const desktopNav = html.match(desktopNavRe)?.[0] ?? "";
+      expect(desktopNav).toContain('<span class="rin-nav-icon" aria-hidden="true"><svg');
+      expect(desktopNav).toContain('aria-label="GitHub"');
+      expect(desktopNav).toContain('<span class="rin-nav-label-sr">GitHub</span>');
+      expect(desktopNav).toContain('title="Source Code"');
+      expect(desktopNav).toContain('data-rin-tooltip="Source Code"');
+      expect(desktopNav).toContain('<img src="https://cdn.example/heart.svg" alt=""/>');
+      expect(desktopNav).toContain('title="Support Rin"');
+      expect(desktopNav).toContain('data-rin-tooltip="Support Rin"');
+      expect(desktopNav).toContain("Sponsors</a>");
+
+      const mobileMenu =
+        html.match(
+          /<section id="classic-[^"]+-mobile-menu" class="classic-mobile-menu[^"]*"[\s\S]*?<\/section>/,
+        )?.[0] ?? "";
+      expect(mobileMenu).toContain('<span class="rin-nav-icon" aria-hidden="true"><svg');
+      expect(mobileMenu).toContain("<span>GitHub</span>");
+      expect(mobileMenu).toContain("<span>Sponsors</span>");
+      expect(mobileMenu).toContain('title="Source Code"');
+      expect(mobileMenu).not.toContain("rin-nav-label-sr");
+      expect(mobileMenu).not.toContain("data-rin-tooltip=");
+    }
+
+    const classicLess = readClassicLessBundle();
+    expect(classicLess).toMatch(/\.classic-nav-pill\s*\{[^}]*overflow:\s*visible;/);
+    expect(classicLess).toMatch(/\.classic-nav-compact\s*\{[^}]*overflow:\s*visible;/);
+  });
+
+  test("renders slots.afterProse inside <article> below .rin-prose and before tags/author/comments (#607)", async () => {
+    const site = createTestSite();
+    const html = await renderHtmlDocument(
+      themeClassic.pages.Entry!({
+        model: {
+          site,
+          entry: {
+            id: 7,
+            slug: "slot-order",
+            type: "post",
+            status: "published",
+            pinned: false,
+            listed: true,
+            coverImage: null,
+            publishedAt: "2026-12-15T00:00:00Z",
+            updatedAt: "2026-12-15T00:00:00Z",
+            author: { id: 1, username: "xeu", displayName: "Xeu", avatarUrl: null },
+            tags: [{ id: 1, slug: "rin", name: "Rin" }],
+            locale: "en",
+            requestedLocale: "en",
+            isFallbackLocale: false,
+            availableLocales: ["en"],
+            title: "Slot Order",
+            summary: "Summary",
+            aiSummary: null,
+            readingTimeMinutes: 1,
+            contentMd: "Body text",
+            renderedHtml: "<p>ProseBodyMarker</p>",
+            toc: [],
+            features: { hasCode: false, hasMath: false, hasMermaid: false, hasImages: false },
+            renderVersion: 2,
+            renderMode: "browser-full",
+          },
+          stats: { entryId: 7, pv: 10, uv: 4 },
+          comments: [],
+        },
+        slots: {
+          afterProse: <section data-slot="after-prose">LicenseNotice</section>,
+          afterContent: <section data-slot="after-content">CommentsBlock</section>,
+        },
+        render: { origin: "https://rin.example", pathname: "/post/slot-order" },
+      }),
+    );
+
+    const proseIdx = html.indexOf("ProseBodyMarker");
+    const afterProseIdx = html.indexOf('data-slot="after-prose"');
+    const tagIdx = html.indexOf("classic-tag-link");
+    const articleCloseIdx = html.indexOf("</article>");
+    const afterContentIdx = html.indexOf('data-slot="after-content"');
+
+    expect(proseIdx).toBeGreaterThan(-1);
+    expect(afterProseIdx).toBeGreaterThan(proseIdx);
+    expect(tagIdx).toBeGreaterThan(afterProseIdx);
+    expect(articleCloseIdx).toBeGreaterThan(tagIdx);
+    expect(afterContentIdx).toBeGreaterThan(articleCloseIdx);
+  });
+
+  test("suppresses duplicate Entry cover when coverImage matches the first body image (#611)", async () => {
+    expect(
+      isCoverDuplicatedInProse(
+        "https://rin.example/blob/uploads/hero.png#blurhash=abc",
+        '<p>Intro</p><p><img src="/blob/uploads/hero.png?w=768#blurhash=abc" alt="Hero"></p>',
+      ),
+    ).toBe(true);
+    expect(
+      isCoverDuplicatedInProse(
+        "https://a.example/blob/hero.png",
+        '<p><img src="https://b.example/blob/hero.png" alt="Other host"></p>',
+      ),
+    ).toBe(false);
+    expect(
+      isCoverDuplicatedInProse(
+        "/blob/uploads/cover.png",
+        '<p><img src="/blob/uploads/diagram.png" alt="Diagram"></p>',
+      ),
+    ).toBe(false);
+
+    const shownSite = createTestSite({ showCoverInEntry: true });
+    const render = { origin: "https://rin.example", pathname: "/post/dedup" };
+    const baseEntry = {
+      id: 9,
+      slug: "dedup",
+      type: "post" as const,
+      status: "published" as const,
+      pinned: false,
+      listed: true,
+      coverImage: "/blob/uploads/hero.png",
+      publishedAt: "2026-12-15T00:00:00Z",
+      updatedAt: "2026-12-15T00:00:00Z",
+      author: { id: 1, username: "xeu", displayName: "Xeu", avatarUrl: null },
+      tags: [],
+      locale: "en" as const,
+      requestedLocale: "en" as const,
+      isFallbackLocale: false,
+      availableLocales: ["en" as const],
+      title: "Dedup Post",
+      summary: "Summary",
+      aiSummary: null,
+      readingTimeMinutes: 1,
+      contentMd: "![hero](/blob/uploads/hero.png)",
+      toc: [],
+      features: { hasCode: false, hasMath: false, hasMermaid: false, hasImages: true },
+      renderVersion: 2,
+      renderMode: "browser-full" as const,
+    };
+
+    const duplicatedHtml = await renderHtmlDocument(
+      themeClassic.pages.Entry!({
+        model: {
+          site: shownSite,
+          entry: {
+            ...baseEntry,
+            renderedHtml:
+              '<p><img src="https://rin.example/blob/uploads/hero.png?w=1024" alt="hero"></p>',
+          },
+          stats: { entryId: 9, pv: 0, uv: 0 },
+          comments: [],
+        },
+        slots: {},
+        render,
+      }),
+    );
+    expect(duplicatedHtml).not.toContain("classic-entry-cover");
+
+    const distinctHtml = await renderHtmlDocument(
+      themeClassic.pages.Entry!({
+        model: {
+          site: shownSite,
+          entry: {
+            ...baseEntry,
+            renderedHtml: '<p><img src="/blob/uploads/body-chart.png" alt="chart"></p>',
+          },
+          stats: { entryId: 9, pv: 0, uv: 0 },
+          comments: [],
+        },
+        slots: {},
+        render,
+      }),
+    );
+    expect(distinctHtml).toContain("classic-entry-cover");
+    expect(distinctHtml).toContain("data-rin-entry-admin-actions");
+    expect(distinctHtml).toContain('data-entry-id="9"');
+    expect(distinctHtml).toContain('data-entry-pinned="0"');
+    expect(distinctHtml).toContain('data-entry-slug="dedup"');
+
+    const classicLess = readClassicLessBundle();
+    expect(classicLess).toContain(".classic-entry-admin-actions");
+  });
+
+  test("TOC enhance script handles explicit smooth scrolling, URI-decoded heading IDs, and removes inset left accent border", () => {
+    expect(() => new Function(BODY_ENHANCE_SCRIPT)).not.toThrow();
+    expect(BODY_ENHANCE_SCRIPT).toContain("decodeURIComponent");
+    expect(BODY_ENHANCE_SCRIPT).toContain("ev.preventDefault()");
+    expect(BODY_ENHANCE_SCRIPT).toContain("window.scrollTo(");
+    expect(BODY_ENHANCE_SCRIPT).toContain("--header-scroll-offset");
+    expect(BODY_ENHANCE_SCRIPT).toContain("window.history.replaceState");
+
+    const classicLess = readClassicLessBundle();
+    expect(classicLess).not.toContain("box-shadow: inset 2px 0 0 var(--classic-theme)");
+  });
+
+  test("marks long coverless summaries with data-long-summary while leaving short and covered cards untouched", async () => {
+    expect(isLongCoverlessSummary("")).toBe(false);
+    expect(isLongCoverlessSummary("Short manual summary.")).toBe(false);
+    expect(isLongCoverlessSummary("这是一段简短的手写摘要，只有两三行。")).toBe(false);
+    expect(isLongCoverlessSummary("中文长摘要内容测试".repeat(20))).toBe(true);
+    expect(
+      isLongCoverlessSummary("Long English excerpt content for coverless card. ".repeat(8)),
+    ).toBe(true);
+
+    const render = { origin: "https://rin.example", pathname: "/" };
+    const longCjkSummary =
+      "在双列卡片布局中，没有封面图的文章会展开更多摘要行并仅在内容足够长时启用底部渐隐，避免短摘要被误淡出。".repeat(
+        4,
+      );
+    const baseEntry = {
+      type: "post" as const,
+      status: "published" as const,
+      pinned: false,
+      listed: true,
+      publishedAt: "2026-12-18T00:00:00Z",
+      updatedAt: "2026-12-18T00:00:00Z",
+      author: { id: 1, username: "xeu", displayName: "Xeu", avatarUrl: null },
+      tags: [],
+      locale: "en" as const,
+      requestedLocale: "en" as const,
+      isFallbackLocale: false,
+      availableLocales: ["en" as const],
+      aiSummary: null,
+      readingTimeMinutes: 3,
+    };
+
+    const shortCoverless = {
+      ...baseEntry,
+      id: 1,
+      slug: "short-coverless",
+      title: "Short Coverless",
+      summary: "Concise manual summary.",
+      coverImage: null,
+    };
+    const longCoverless = {
+      ...baseEntry,
+      id: 2,
+      slug: "long-coverless",
+      title: "Long Coverless",
+      summary: longCjkSummary,
+      coverImage: null,
+    };
+    const longCovered = {
+      ...baseEntry,
+      id: 3,
+      slug: "long-covered",
+      title: "Long Covered",
+      summary: longCjkSummary,
+      coverImage: "https://rin.example/cover.webp",
+    };
+
+    const gridSite = createTestSite({ feedLayout: "masonry", showCoverInList: true });
+    const html = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: {
+          site: gridSite,
+          entries: [shortCoverless, longCoverless, longCovered],
+          total: 3,
+          page: 1,
+          pageSize: 10,
+        },
+        slots: {},
+        render,
+      }),
+    );
+
+    expect(html).toContain('<p class="classic-card-summary">Concise manual summary.</p>');
+    expect(html).toContain(
+      `<p class="classic-card-summary" data-long-summary="true">${longCjkSummary}</p>`,
+    );
+    // Only the long coverless card gets data-long-summary="true" (NOT the short coverless or long covered card)
+    expect(html.match(/data-long-summary="true"/g)?.length).toBe(1);
+
+    // When showCoverInList is false, the covered entry becomes coverless and also gets data-long-summary="true"
+    const noCoverSite = createTestSite({ feedLayout: "masonry", showCoverInList: false });
+    const noCoverHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: {
+          site: noCoverSite,
+          entries: [longCovered],
+          total: 1,
+          page: 1,
+          pageSize: 10,
+        },
+        slots: {},
+        render,
+      }),
+    );
+    expect(noCoverHtml).toContain('data-long-summary="true"');
+
+    const classicLess = readClassicLessBundle();
+    expect(classicLess).toContain("-webkit-line-clamp: 9;");
+    expect(classicLess).toContain("line-height: 1.72;");
+    expect(classicLess).toContain('&[data-long-summary="true"]');
+    expect(classicLess).toContain("mask-image:");
+  });
+
+  test("renders activeIcon on active routes and default icon on inactive routes or when activeIcon is omitted", async () => {
+    const defaultHomeSvg = '<svg viewBox="0 0 24 24"><path d="M3 10L12 3L21 10"/></svg>';
+    const activeHomeSvg =
+      '<svg viewBox="0 0 24 24"><path d="M3 10L12 3L21 10" fill="currentColor"/></svg>';
+    const defaultArchiveSvg =
+      '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16"/></svg>';
+
+    const publicSite = {
+      initialized: true,
+      siteName: "Rin Classic",
+      siteDescription: "A fast blog",
+      siteAvatar: "/avatar.png",
+      siteFavicon: "",
+      footerHtml: "",
+      activeThemeId: "classic",
+      themeSettings: {},
+      i18n: {
+        defaultLocale: "en" as const,
+        enabledLocales: ["en" as const],
+        showUntranslatedInList: true,
+      },
+      modules: createTestSite().modules,
+      cacheEpoch: 1,
+      pageSize: 10,
+      turnstileSiteKey: "",
+      navigation: [
+        {
+          id: "home",
+          kind: "builtin" as const,
+          target: "/",
+          visible: true,
+          icon: defaultHomeSvg,
+          activeIcon: activeHomeSvg,
+        },
+        {
+          id: "archive",
+          kind: "builtin" as const,
+          target: "/archive",
+          visible: true,
+          icon: defaultArchiveSvg,
+        },
+        {
+          id: "about",
+          kind: "custom" as const,
+          href: "/about",
+          label: "About",
+          visible: true,
+          icon: "https://cdn.example/about-outline.svg",
+          activeIcon: "https://cdn.example/about-solid.svg",
+        },
+      ],
+    };
+
+    const pluginNavItems = [
+      { id: "/", label: "Home", path: "/" },
+      { id: "/archive", label: "Archive", path: "/archive" },
+    ];
+    const t = createTranslator("en");
+
+    const homeNavItems = buildThemeNavItems(publicSite, "en", "/", t, pluginNavItems);
+    const aboutNavItems = buildThemeNavItems(publicSite, "en", "/about", t, pluginNavItems);
+    const archiveNavItems = buildThemeNavItems(publicSite, "en", "/archive", t, pluginNavItems);
+
+    for (const headerLayout of ["classic", "compact"] as const) {
+      const desktopNavRe =
+        headerLayout === "classic"
+          ? /<nav class="classic-nav-pill[^"]*"[\s\S]*?<\/nav>/
+          : /<nav class="classic-nav-compact[^"]*"[\s\S]*?<\/nav>/;
+      const mobileMenuRe =
+        /<section id="classic-[^"]+-mobile-menu" class="classic-mobile-menu[^"]*"[\s\S]*?<\/section>/;
+
+      // Active route "/": Home renders activeIconSvg; About renders default outline URL; Archive renders default SVG
+      const homeHtml = await renderHtmlDocument(
+        themeClassic.Layout({
+          site: { ...createTestSite({ headerLayout }), navItems: homeNavItems },
+          render: { origin: "https://rin.example", pathname: "/" },
+        }),
+      );
+      for (const section of [
+        homeHtml.match(desktopNavRe)?.[0] ?? "",
+        homeHtml.match(mobileMenuRe)?.[0] ?? "",
+      ]) {
+        expect(section).toContain(activeHomeSvg);
+        expect(section).not.toContain(defaultHomeSvg);
+        expect(section).toContain('src="https://cdn.example/about-outline.svg"');
+        expect(section).not.toContain('src="https://cdn.example/about-solid.svg"');
+        expect(section).toContain(defaultArchiveSvg);
+      }
+
+      // Active route "/about": Home falls back to defaultHomeSvg; About swaps to active solid URL
+      const aboutHtml = await renderHtmlDocument(
+        themeClassic.Layout({
+          site: { ...createTestSite({ headerLayout }), navItems: aboutNavItems },
+          render: { origin: "https://rin.example", pathname: "/about" },
+        }),
+      );
+      for (const section of [
+        aboutHtml.match(desktopNavRe)?.[0] ?? "",
+        aboutHtml.match(mobileMenuRe)?.[0] ?? "",
+      ]) {
+        expect(section).toContain(defaultHomeSvg);
+        expect(section).not.toContain(activeHomeSvg);
+        expect(section).toContain('src="https://cdn.example/about-solid.svg"');
+        expect(section).not.toContain('src="https://cdn.example/about-outline.svg"');
+      }
+
+      // Active route "/archive" (activeIcon omitted): Archive still renders defaultArchiveSvg cleanly
+      const archiveHtml = await renderHtmlDocument(
+        themeClassic.Layout({
+          site: { ...createTestSite({ headerLayout }), navItems: archiveNavItems },
+          render: { origin: "https://rin.example", pathname: "/archive" },
+        }),
+      );
+      for (const section of [
+        archiveHtml.match(desktopNavRe)?.[0] ?? "",
+        archiveHtml.match(mobileMenuRe)?.[0] ?? "",
+      ]) {
+        expect(section).toContain(defaultArchiveSvg);
+        expect(section).toContain(defaultHomeSvg);
+        expect(section).not.toContain(activeHomeSvg);
+      }
+    }
+
+    // Direct ThemeNavItem with distinct iconSvg + activeIconSvg respects active flag in ClassicHeader
+    const directHtml = await renderHtmlDocument(
+      themeClassic.Layout({
+        site: {
+          ...createTestSite(),
+          navItems: [
+            {
+              label: "Home",
+              href: "/",
+              active: true,
+              iconSvg: defaultHomeSvg,
+              activeIconSvg: activeHomeSvg,
+            },
+            {
+              label: "About",
+              href: "/about",
+              active: false,
+              iconUrl: "https://cdn.example/about-outline.svg",
+              activeIconUrl: "https://cdn.example/about-solid.svg",
+            },
+          ],
+        },
+        render: { origin: "https://rin.example", pathname: "/" },
+      }),
+    );
+    expect(directHtml).toContain(activeHomeSvg);
+    expect(directHtml).not.toContain(defaultHomeSvg);
+    expect(directHtml).toContain('src="https://cdn.example/about-outline.svg"');
+    expect(directHtml).not.toContain('src="https://cdn.example/about-solid.svg"');
+  });
+});

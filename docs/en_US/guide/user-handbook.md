@@ -1,0 +1,179 @@
+# User Handbook
+
+This handbook is written for site owners and authors using Rin day to day, organized around real publishing and site-management workflows.
+
+## Publishing & Delivery Flow
+
+In Rin, publishing posts, running background summaries or translations, and updating the static page cache all run asynchronously in the background queue so saving in the admin panel stays instant:
+
+```mermaid
+flowchart LR
+  Author["Publish or update in Admin"] --> D1["Write to D1 and update search index"]
+  D1 --> Queue["Enqueue background job"]
+  Queue --> Mirror["Incrementally render static HTML to R2"]
+  Queue --> AI["Run async summary or translation"]
+  Reader["Reader opens public page"] --> CDN["Served directly from CDN and R2"]
+```
+
+---
+
+## Content & Media
+
+### Posts
+
+- **Unified Post List**: View, batch-manage, or create posts under **Admin → Posts** (any legacy standalone pages remain visible and editable here while keeping their original URLs).
+- **About & Featured Links**: To add an About link or similar destination, write a regular post (optionally unchecking public feed listing) and pin its link in **Site Settings → Navigation Menu**.
+- **Markdown Writing**: Built-in support for GitHub-flavored Markdown, code highlighting, five callout styles, math formulas, Mermaid diagrams (loaded lazily on read), and safe inline HTML/CSS blocks; uploading or pasting raster images automatically embeds BlurHash placeholders for smooth loading.
+- **Quick Post Actions**: Signed-in admins automatically see inline **Edit** and **Pin / Unpin** controls in the article meta bar on public post pages, with zero extra requests or overhead for anonymous visitors.
+- **Multilingual Content**: Switch active locales in the editor tab bar to maintain localized titles, summaries, and bodies for the same post.
+- **Unified Image Cropper & Cover**: Use the built-in image uploader to upload files, import by URL, and crop cover images to ratio before saving directly to the media library.
+
+### Tags
+
+- Use the interactive tag picker in post settings to select existing site tags from a searchable dropdown (with post counts) or type a new tag name and press Enter or comma to create it as a removable chip. Published tags automatically generate public tag directories and archive pages, and are included in the sitemap.
+
+### Media Library & Storage
+
+- **Media Library**: Manage post images, site avatars, favicons, and localized friend avatars under **Admin → Media**.
+- **Signed Direct Uploads**: Supports raster images up to 20 MB each (512 KB for SVG). With R2 or S3-compatible object storage configured, images upload directly via signed URLs without proxying large payloads through the Worker, and optimized variants are generated automatically.
+- **Rewrite Existing Media URLs**: After changing your public media domain, trigger a background rewrite job in storage settings to update existing post bodies, covers, and avatars in bulk.
+- **Unused Media Cleanup**: Filter by **Unused** to inspect unreferenced files and remove them with one click to reclaim storage.
+
+---
+
+## Community & Discovery
+
+### Moments
+
+- In **Admin → Moments**, creating or editing a moment opens the full Markdown editor with direct image upload and paste, live split preview, multilingual tabs, and AI auto-translation—ideal for quick thoughts, status updates, and photo notes.
+
+### Comments & Moderation
+
+- **Moderation**: Review, approve, reject, or delete comments globally or per post under **Admin → Comments**.
+- **Pre-Moderation**: Enable **Require approval for comments** under **Site Settings → Comments** so new comments wait for review before appearing publicly; visitors immediately see a local preview marked **Pending review** in their own browser until approved.
+- **Reader Email Notices**: Independently toggle **Email commenters when they receive a reply** and **Email commenters when their pending comment is approved** under **Site Settings → Comments** (both enabled by default). With any email notification channel active, commenters receive direct email updates with `#comment-<id>` links while self-replies and duplicate admin notices are automatically skipped.
+- **Bot Protection**: Configure Cloudflare Turnstile keys under **Site Settings → Moderation** to protect both public comment forms and friend-link applications.
+
+### Friend Links
+
+- **Admin Management**: Add, edit, review, and reorder friend links via drag-and-drop under **Admin → Friends**.
+- **Self-Service Applications**: Visitors can submit their site on the public friends page with cropped avatars and Turnstile verification, or enable **Auto-accept** in settings.
+- **Scheduled Health Checks**: When a Cron trigger is configured, Rin periodically checks friend-link availability.
+
+### Site Search
+
+- Built-in full-text search keeps multilingual indexes automatically updated on every post create, update, or delete, powering instant search on the public search page.
+
+---
+
+## Appearance, Notifications & Caching
+
+### Themes & Appearance
+
+- Open **Admin → Themes** to switch between installed themes, disable non-active themes, or customize theme-specific appearance options with instant preview.
+
+### Site Settings
+
+- **Quick Admin Entry URLs**: Complete first-time initialization at `https://blog.example.com/admin/setup`, and jump straight to `/admin/settings` (Site Settings), `/admin/tokens` (Access Tokens), or `/admin/modules` (Modules & Updates) for day-to-day administration.
+- **General Info**: Configure site name, description, and custom footer content (supports Markdown or raw HTML/CSS with a sandboxed live preview that auto-resizes and follows the active color mode).
+- **Custom `<head>` HTML**: Admin-only setting under **Site Settings → Site Information** (up to 64 KB) that injects raw HTML verbatim into every public page's `<head>`, useful for search engine verification `<meta>` tags, analytics scripts, and custom fonts or CSS.
+- **Navigation Menu**: Reorder, hide, or rename header links under **Site Settings → Navigation Menu**, or add custom internal paths and external links with optional icons (via the built-in Iconify icon picker, custom SVG, or image URL) and an optional active-state icon, plus icon-only desktop mode, hover tooltips, localized labels, and open-in-new-tab.
+- **Site Avatar & Favicon**: Crop a circular site avatar and rounded WebP favicon, or reuse the admin avatar as a starting point.
+- **Localization & Reading**: Set default locale, enabled locales, posts per page, and whether untranslated posts appear in secondary-locale lists.
+- **CORS Allowlist**: Configure allowed external origins for public API requests.
+
+### Feeds & Sitemap
+
+Public feeds and SEO endpoints are generated automatically for feed readers and search engines:
+
+- **Default-locale feeds**: `https://blog.example.com/rss.xml`, `https://blog.example.com/atom.xml`, and `https://blog.example.com/feed.json`
+- **Localized feeds**: Prefix with an enabled locale, for example `https://blog.example.com/en/rss.xml`
+- **Sitemap & crawler rules**: `https://blog.example.com/sitemap.xml` and `https://blog.example.com/robots.txt`
+
+### Notification Center
+
+- Open **Admin → Notifications** to manage multiple notification channels and recipients across **Webhook**, **Resend Email**, and **Cloudflare Email Sending**.
+- Each channel supports event filtering, custom message templates, multiple target addresses, and one-click test delivery.
+
+The table below summarizes every site-owner notification and reader email trigger rule:
+
+| Event / Scenario | Owner Channels | Reader Email | Notes |
+| :--- | :--- | :--- | :--- |
+| Visitor posts a top-level comment (published or pending review) | Triggered | None | Delivered to enabled owner channels subscribed to all events or comment events |
+| Visitor replies to another visitor's comment | Triggered | Reply email to parent visitor | Sent when the reply is published, **Email readers when their comment receives a reply** is enabled, and the parent visitor provided an email; pending replies notify the parent visitor once approved |
+| Visitor replies to an admin's comment | Triggered (once) | No duplicate reply email | The admin receives 1 owner notification and is skipped from duplicate reader reply emails |
+| Admin posts or replies to a comment | Silent (no self-alert) | Reply email to replied visitor | Admin self-actions never trigger owner alerts; if replying to a visitor with an email and reply emails are enabled, the visitor receives a reply email |
+| Admin approves a pending comment | Silent | Approval email to author + reply email to parent visitor (if a reply) | Controlled by **Email readers when a pending comment is approved** and **Email readers when their comment receives a reply**, sent when recipient emails are present |
+| Friend link application submitted | Triggered | None | Delivered to owner channels subscribed to all events or friend-application events |
+| New post or page published | Silent by default | None | Excluded even when a channel subscribes to **All events**; opt in per channel by explicitly selecting **Entry Published** |
+
+- **Deduplication & Anti-Spam Rules**:
+  - **Self-reply skip**: No reply email is sent when the replier and parent commenter share the same email address or logged-in account.
+  - **Admin email deduplication**: Reader reply emails are skipped when the target address belongs to an admin or configured owner email recipient so owners never receive double notifications.
+  - **Resend idempotency**: Reader notification emails sent via Resend include an `Idempotency-Key` header to prevent duplicate deliveries on queue retries.
+  - **Where to configure**: Manage owner channels and subscribed events under **Admin → Notifications**; toggle reader reply and approval emails under **Site Settings → Comments** (both enabled by default; requires at least one active email channel).
+
+### Static Page Cache & Cache Policy
+
+- **Incremental Auto-Update vs Manual Full Refresh**: With Static Page Cache enabled, public pages are pre-rendered as static HTML in Cloudflare R2 for static-site speed with near-zero Worker CPU and D1 reads. Single-post publishes, edits, comments, moments, and friend-link updates refresh incrementally in the background. Site-wide changes—such as switching themes, updating site settings, toggling modules, or changing cache rules—mark the cache as needing refresh instead of rebuilding on every click.
+- **Batch Changes, Refresh Once**: Make all your theme and configuration adjustments first, then click **Refresh Static Cache** once in the bottom-right prompt.
+- **Cache Policy Tuning**: Configure response caching rules per resource group under **Site Settings → Cache Policy**:
+
+| Resource Group | Default Policy | Notes |
+| :--- | :--- | :--- |
+| HTML Pages | Revalidate every request | Serves from R2 while keeping newly published content fresh without max-age |
+| Feeds & Sitemap | Short public TTL | Allows 5–10 minute edge and browser caching for feed readers |
+| Static Media | Immutable long-term cache | Strong caching for fingerprinted assets and uploaded media |
+
+---
+
+## Analytics & AI Tools
+
+### Dashboard & Visits
+
+- The dashboard displays site-wide total views, published/total post counts, pending comments, and pending friend links.
+- **Top Entries**: Click published posts to open them publicly in a new tab, or click drafts/archived entries to jump straight to editing.
+- Unique visitors are estimated with privacy-friendly HyperLogLog counting without third-party scripts.
+
+### Analytics Charts
+
+- Open **Admin → Insights** to view stacked time-series charts for visits and comments with automatic tiered compaction.
+
+### AI Summary & Translation
+
+- **Provider Setup**: Choose Cloudflare Workers AI or an OpenAI-compatible API endpoint under **Site Settings → AI**.
+- **Auto Summaries**: Enable the AI Summary module under **Admin → Modules** and turn on auto-summarize on publish to generate summaries asynchronously.
+- **Single & Batch Translation**: Translate missing languages inside the post editor, or select multiple posts in the list view for **Batch Translate** with live progress.
+
+---
+
+## Accounts, Plugins & Migration
+
+### Users & Access Tokens
+
+- **User Management**: Manage members and roles under **Admin → Users**.
+- **GitHub Login**: Configure GitHub OAuth credentials under **Site Settings** (`/admin/settings`) to enable social sign-in. When creating your GitHub OAuth App, set:
+  - **Homepage URL**: `https://blog.example.com`
+  - **Authorization callback URL**: `https://blog.example.com/api/v1/auth/oauth/github/callback`
+- **Access Tokens**: Issue personal access tokens under **Admin → Tokens** (`/admin/tokens`) for API calls and AI clients.
+
+### Modules & Plugins
+
+- Open **Admin → Modules** (`/admin/modules`) to browse **Built-in**, **Community**, and **Deploy & Updates** across three tabs, search by keyword, and toggle features on or off.
+- In the **Deploy & Updates** tab, connect your repository via the guided two-step GitHub App setup to switch release channels, add or remove external plugins and themes, and trigger automated deployments directly from the admin panel.
+
+### Import & Backup
+
+Under **Admin → Import**, Rin supports three migration paths:
+
+1. **Markdown Files**: Upload or paste `.md` files into a target locale.
+2. **WordPress XML**: Import standard WordPress WXR exports.
+3. **Rin Archive**: Restore a full `.zip` backup from v0 or a current Rin site, selectively importing posts, moments, friends, and comments.
+
+### AI Clients & MCP
+
+- Rin provides a built-in Streamable HTTP MCP endpoint so AI coding and writing tools can read/write posts, manage moments, moderate comments, and inspect stats using a personal access token. See [API & MCP](./api-and-mcp.md).
+
+### Cross-Region Database Migration
+
+- If your database was originally created in a distant region, install the standalone official database migrator plugin, bind a second target database, and run a batched queue migration under **Admin → Database Migration**. See the [Deploy Guide](./deploy.md).

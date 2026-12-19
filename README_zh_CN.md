@@ -1,181 +1,77 @@
-![封面](./docs/docs/public/rin-logo.png)
+# Rin
 
 [English](./README.md) | 简体中文
 
-![GitHub commit activity](https://img.shields.io/github/commit-activity/w/openRin/Rin?style=for-the-badge)
-![GitHub branch check runs](https://img.shields.io/github/check-runs/openRin/Rin/main?style=for-the-badge)
-![GitHub top language](https://img.shields.io/github/languages/top/openRin/Rin?style=for-the-badge)
-![GitHub License](https://img.shields.io/github/license/openRin/Rin?style=for-the-badge)
-![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/openRin/Rin/deploy.yml?style=for-the-badge)
+[![CI](https://github.com/openRin/Rin/actions/workflows/ci.yml/badge.svg)](https://github.com/openRin/Rin/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Deploy Guide](https://img.shields.io/badge/Deploy%20to-Cloudflare-F38020?logo=cloudflare&logoColor=white)](./docs/zh_CN/guide/deploy.md)
 
-[![Discord](https://img.shields.io/badge/Discord-openRin-red?style=for-the-badge&color=%236e7acc)](https://discord.gg/JWbSTHvAPN)
-[![Telegram](https://img.shields.io/badge/Telegram-openRin-red?style=for-the-badge&color=%233390EC)](https://t.me/openRin)
+面向 Edge 架构的开源模块化博客平台，基于 **Sync Micro-JSX**、**Micro-Fetch Router**、**Typed Micro-DB**（纯 D1 SQL）、**Micro-Validator**、**Vue 3**（仅管理后台 SPA）、**零 Vue 原生 TS Islands**、**Vite 8**、**Pure Less** 与 **Cloudflare Workers + D1** 构建。
 
-> [!NOTE]
-> Rin 目前处于低活跃维护状态（Low-Maintenance Mode）。日常不再主动开发新功能，也不承诺响应时间（SLA）。
-> 维护者主要在有空时审阅并合并范围明确的小型功能或修复 PR。
-> 报告安全问题前，请先阅读 [SECURITY.md](./SECURITY.md) 了解项目的威胁模型与受理范围。欢迎直接基于 `main` 分支提交有效的修复或安全加固 PR。
+---
 
-## 项目简介
-
-Rin 是一个基于 Cloudflare 开发者平台构建的现代化、无服务器博客系统，完全利用 Cloudflare Pages 托管、Workers 提供无服务器函数、D1 作为 SQLite 数据库、R2 进行对象存储。仅需一个指向 Cloudflare 的域名即可部署你的个人博客，无需服务器运维。
-
-## 在线演示
-
-https://xeu.life
-
-## 功能特性
-
-- **用户认证与管理**：支持 GitHub OAuth 登录。首个注册用户自动成为管理员，后续用户作为普通成员加入。
-- **内容创作**：通过丰富的编辑器撰写和编辑文章。
-- **实时自动保存**：本地草稿实时自动保存，不同文章之间互不干扰。
-- **隐私控制**：可将文章标记为“仅自己可见”，用作私有草稿或个人笔记，并支持跨设备同步。
-- **图片管理**：通过拖放或粘贴上传图片至兼容 S3 的存储（如 Cloudflare R2），并自动生成链接。
-- **自定义别名**：为文章设置友好的 URL，例如 `https://yourblog.com/about`。
-- **不公开文章**：可选择将文章隐藏于首页列表之外。
-- **友情链接**：添加友博客链接，后端每 20 分钟自动检查链接可用性并更新状态。
-- **评论系统**：支持回复评论，并具备评论删除管理功能。
-- **Webhook 通知**：通过可配置的 Webhook 接收新评论的实时提醒。
-- **特色图片**：自动识别文章内首张图片，并将其作为列表页的封面图展示。
-- **标签解析**：输入如 `#博客 #Cloudflare` 的标签文本，自动解析并展示为标签。
-- **类型安全**：通过 `@rin/api` 包在客户端和服务器之间共享 TypeScript 类型，实现端到端类型安全。
-- ……更多功能请访问 https://xeu.life 探索。
-
-## 文档
-
-### 快速开始
+## 快速开始
 
 ```bash
-# 1. 克隆仓库
-git clone https://github.com/openRin/Rin.git && cd Rin
-
-# 2. 安装依赖
 bun install
-
-# 3. 配置环境变量
-cp .env.example .env.local
-# 编辑 .env.local 填入你的配置信息
-
-# 4. 启动开发服务器
+bun run db:migrate:local
 bun run dev
 ```
 
-访问 http://localhost:5173 开始开发！
+打开 `http://localhost:4321` 预览公开站点。本地调试管理后台时，可先执行 `bun run build:admin && bun run assemble:embedded-admin` 后访问 `http://localhost:4321/admin/setup`，或配合 `bun run dev:admin` 联调。
 
-### 测试
+## 部署到 Cloudflare（免费版可用）
 
-运行测试套件以确保一切正常：
+仅需 **Cloudflare Workers**、**D1** 与 **Queues**，无需预先配置任何环境变量。
 
-```bash
-# 运行所有测试（客户端 + 服务器）
-bun run test
+**[`openRin/rin-template`](https://github.com/openRin/rin-template)** 是面向用户的**唯一官方安装与部署方式**：
 
-# 仅运行服务器测试
-bun run test:server
+1. 基于 [`openRin/rin-template`](https://github.com/openRin/rin-template) 创建你自己的博客仓库。
+2. 在 **GitHub Actions → Secrets** 填入 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`（按需在 Variables 中设置 `RIN_VERSION` 选择 `release` / `rc` / `alpha` / `nightly` 或源码构建 `dev` 频道，或设置 `SITE_DOMAIN` 开启 0-Worker `SITE_BUCKET` **静态页面加速**）。
+3. 运行部署工作流并访问 `/admin/setup` 完成初始化。
 
-# 运行测试并设置覆盖率
-bun run test:coverage
-```
+> 克隆并构建 `openRin/Rin` 源码仓库（`main` 分支，纯源码 `dev`）仅面向参与 Rin 核心与内置插件开发的贡献者。
 
-### 一键部署
+查看 [快速开始](./docs/zh_CN/guide/quick-start.md)、[部署指南](./docs/zh_CN/guide/deploy.md) 以及 [从 Rin v0.3.x 迁移](./docs/zh_CN/guide/migration-v0.md)（面向已归档 `legacy` 分支 `v0.3.2` 的旧站升级指南）。
 
-使用一条命令即可将前端和后端同时部署到 Cloudflare：
+---
 
-```bash
-# 部署所有内容（前端+后端）
-bun run deploy
+## 核心特性
 
-# 仅部署后端
-bun run deploy:server
+- **极致边缘性能** — Asset-First 静态资源直出（CSS/JS/字体/Admin SPA 消耗 0 次 Worker 请求），Workers 原生 Sync Micro-JSX SSR 结合 Cloudflare PoP 缓存（`caches.default`）与可选 KV 二级缓存（`CACHE_KV`）统一加速 HTML、Feed 与 `/sitemap.xml`（规范化查询参数 + O(1) `cache_epoch` 失效）、可见性门控且会话去重的访问统计信标、**D1 Sessions API 读写分离与副本路由**、`Server-Timing` 分步耗时诊断、单次 RTT 批处理查询与零 Vue 原生 TS Islands；纯阅读页面零客户端 JS。
+- **内置主题与社区外观** — 默认内置 **Rin Classic**（`@openrin/theme-classic`，支持列表/正文封面图开关），并可通过后台 **GitHub App 插件管理器** 或 `RIN_PLUGINS` 安装 **[Shiue](https://github.com/openRin/theme-shiue)** 等社区主题，在 Master-Detail 主题面板中统一配置。
+- **富文本 Markdown 排版** — 支持 GitHub 风格 Callouts（`NOTE`、`TIP`、`IMPORTANT`、`WARNING`、`CAUTION`）、Shiki 与边缘代码高亮、KaTeX 公式与 Mermaid 图表渲染，Worker 端通过 `sanitizeRenderedHtml` 做严格白名单清洗。
+- **模块化与社区插件生态** — 内置 **评论**（紧凑弹窗 + 嵌套回复）、**FTS5 全文搜索**、**动态（Moments）**、**友链**、**PV/UV 统计**、**访问洞察（Analytics Insights）**（多维堆叠柱状图与分层自动压缩）、**AI 摘要与一键批量翻译**（基于 Cloudflare Queue 异步执行）、**备份与导入**（Markdown / WordPress XML / 基于原生 `CompressionStream` 的 Rin `.zip` `rin-export-v2` 与 `rin-export-v1` 完整备份包）均可独立开关；同时支持通过 `RIN_PLUGINS` 与 `@openrin/*` 四个 npm 发布频道（`release`、`rc`、`alpha`、`nightly`）构建社区插件。
+- **Cloudflare 免费版原生架构与静态页面加速** — 基于 Worker + D1 + **Cloudflare Queues**（`TASK_QUEUE`，`max_batch_size: 1`，严控 10ms CPU 与免费版每日 1 万次队列额度，彻底取消 `waitUntil`），原生 `HTMLRewriter` 清洗、`node:crypto` `scrypt` 密码哈希与 R2/S3 签名直传；自动识别 **R2**（`MEDIA_BUCKET`）、**Workers AI**、**KV**、**Images**、**Rate Limiter** 与 **Analytics Engine** 并在部署时自动保留 Dashboard 绑定（`scripts/cf-bindings.ts`）。可选 **静态页面加速**（`SITE_BUCKET` 与 `MEDIA_BUCKET` 严格隔离，`/assets/*`、`/fonts/*` 与 `/admin/*` 由免费无限额 Workers Static Assets 边缘直出，部署时客户端资源哈希变化自动触发后台刷新），将公开页面预渲染为静态 HTML 存入 Cloudflare R2，实现静态站级访问速度、读流量 **0 Worker 请求**与近零数据库读取。
+- **多语言与顺滑交互** — 原生支持 `zh-CN`、`zh-TW`、`en`、`ja`，缺少对应翻译时列表默认回退展示主语言版本；支持 Unicode 与自增数字 ID Slug、文章语言标签拖拽排序、个人资料与头像裁剪、全局无布局偏移 Toast 提示以及弹窗/浮层表单。
 
-# 仅部署前端
-bun run deploy:client
-```
+---
 
-**必需的环境变量：**
+## 常用命令
 
-- `CLOUDFLARE_API_TOKEN` - 您的 Cloudflare API 令牌
-- `CLOUDFLARE_ACCOUNT_ID` - 您的 Cloudflare 帐户 ID
+| 命令 | 说明 |
+| :--- | :--- |
+| `bun run dev` | 启动 Web + API 本地开发服务器（`openrin dev`） |
+| `bun run dev:admin` | 启动独立管理后台开发服务器（`openrin dev --admin`） |
+| `bun run plugins:sync` | 拉取并生成 `RIN_PLUGINS` 指定的社区插件代码 |
+| `bun run lint` | 运行 Biome 格式与代码规范检查 |
+| `bun run check` | 检查全部工作区类型（`TypeScript 7` + `@vue/content-mapper`） |
+| `bun run test` | 运行全部单元与集成测试 |
+| `bun run build` | 同步插件、构建管理后台与 Web Worker 并组装 `/admin/` |
+| `bun run deploy` | 构建并部署一体化 Worker、保留 Dashboard 绑定并自动应用 D1 迁移 |
 
-**可选的环境变量：**
+---
 
-- `WORKER_NAME` - 后端工作进程名称（默认值：`rin-server`）
-- `PAGES_NAME` - 前端页面名称（默认值：`rin-client`）
-- `DB_NAME` - D1 数据库名称（默认值：`rin`）
-- `R2_BUCKET_NAME` - R2 存储桶名称。设置后，部署会自动推导对应的 `S3_*` 配置；未设置时，不会自动选择任何 bucket。
+## 文档导航
 
-部署脚本将自动执行以下操作：
-
-- 自动检测并创建 D1 数据库如果不存在
-- 仅在显式设置 `R2_BUCKET_NAME` 时，自动推导对应的 `S3_*` 存储配置
-- 部署后端到 Workers
-- 构建前端并将其部署到 Pages
-- 运行数据库迁移
-
-### GitHub Actions Workflows
-
-存储库包含多个自动化工作流程：
-
-- **`ci.yml`** - 每次推送/PR 都会运行类型检查和格式验证
-- **`test.yml`** - 运行全面的测试（服务器+客户端），并生成覆盖率报告
-- **`build.yml`** - 构建项目并触发部署
-- **`deploy.yml`** - 部署到 Cloudflare Pages 和 Workers
-
-**必备变量 (Repository Settings → Secrets and variables → Actions):**
-
-- `CLOUDFLARE_API_TOKEN` - 您的 Cloudflare API 令牌，包含 Workers 和 Pages 权限
-- `CLOUDFLARE_ACCOUNT_ID` - 您的 Cloudflare 帐户 ID
-
-**可选配置(Repository Settings → Secrets and variables → Variables):**
-
-- `WORKER_NAME`, `PAGES_NAME`, `DB_NAME` - 资源名称
-- `NAME`, `DESCRIPTION`, `AVATAR` - 站点配置
-- `R2_BUCKET_NAME` - 要使用的特定 R2 存储桶
-
-完整文档请访问 https://docs.openrin.org。
-
-## 社区与支持
-
-- 加入我们的 https://discord.gg/JWbSTHvAPN 参与讨论或获取帮助。
-- 关注 https://t.me/openRin 频道获取最新动态。
-- 发现 Bug 或有功能建议？欢迎在 GitHub 上提交 Issue。
-
-## Star 历史
-
-<a href="https://star-history.dera.page/#openRin/Rin&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=openRin/Rin&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=openRin/Rin&type=Date" />
-   <img alt="Star 历史图表" src="https://star-history.dera.page/svg?repos=openRin/Rin&type=Date" />
- </picture>
-</a>
-
-## 参与贡献
-
-我们欢迎各种形式的贡献——代码、文档、设计和想法。请查阅我们的[贡献指南](https://docs.openrin.org/guide/contribution.html)，一起参与 Rin 的构建！
-
-## License
-
-```
-MIT License
-
-Copyright (c) 2024 Xeu
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
+- [文档总览](./docs/zh_CN/index.md)
+- [快速开始](./docs/zh_CN/guide/quick-start.md)
+- [部署指南](./docs/zh_CN/guide/deploy.md)
+- [从 Rin v0.3.x 迁移](./docs/zh_CN/guide/migration-v0.md)
+- [API 令牌与 MCP 服务](./docs/zh_CN/guide/api-and-mcp.md)
+- [社区插件与主题（`RIN_PLUGINS`）](./docs/zh_CN/guide/plugins.md)
+- [静态页面加速](./docs/zh_CN/r2-mirror.md)
+- [架构说明](./docs/zh_CN/architecture.md)
+- [贡献指南](./CONTRIBUTING_zh_CN.md)
+- [安全政策](./SECURITY.md)
+- [开源协议 (MIT)](./LICENSE)

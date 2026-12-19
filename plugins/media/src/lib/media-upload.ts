@@ -1,0 +1,188 @@
+import type {} from "@openrin/blog-core";
+import {
+  buildR2CacheControl,
+  isCompressibleImageMime,
+  type MediaAssetDTO,
+  normalizeR2CacheConfig,
+} from "@openrin/contracts";
+import type { RouterContext } from "@openrin/contracts/router";
+import { readSetting, SETTING_KEYS } from "@openrin/core";
+import { insertRow, prepInsert } from "@openrin/db";
+import { sanitizeRenderedHtml } from "@openrin/markdown/edge";
+import type { ServerEnv } from "@openrin/server";
+import { resolveImagesBinding } from "@openrin/server/bindings";
+import { AppError } from "@openrin/server/errors";
+import { sniffImageMimeFromBytes } from "@openrin/server/image-mime";
+import { DEFAULT_STORAGE_S3, type StoredStorageConfig } from "@openrin/server/settings-store";
+import {
+  DEFAULT_MEDIA_CACHE_CONTROL,
+  joinStorageKey,
+  putStorageObject,
+} from "@openrin/server/storage";
+import { enqueueTask } from "@openrin/server/task-queue";
+import type { IncomingMediaVariant } from "./media-compress-job.ts";
+import { storeMediaVariants } from "./media-compress-variants.ts";
+import {
+  ALLOWED_IMAGE_MIME_TO_EXT,
+  MAX_PUBLIC_AVATAR_BYTES,
+  MAX_SVG_UPLOAD_BYTES,
+  MAX_UPLOAD_BYTES,
+  toMediaDto,
+} from "./media-constants.ts";
+
+export {
+  ALLOWED_IMAGE_MIME_TO_EXT,
+  MAX_PUBLIC_AVATAR_BYTES,
+  MAX_SVG_UPLOAD_BYTES,
+  MAX_UPLOAD_BYTES,
+  toMediaDto,
+};
+
+export interface StoreUploadedImageOptions {
+  preloadedS3Cfg?: StoredStorageConfig;
+  deferDbInsert?: boolean;
+  width?: number;
+  height?: number;
+  pregeneratedVariants?: IncomingMediaVariant[];
+  maxBytes?: number;
+  verifyMagicBytes?: boolean;
+}
+
+export async function storeUploadedImage(
+  c: RouterContext<ServerEnv>,
+  file: File,
+  uploaderId: number | null,
+  options?: StoreUploadedImageOptions & { deferDbInsert?: false },
+): Promise<MediaAssetDTO>;
+export async function storeUploadedImage(
+  c: RouterContext<ServerEnv>,
+  file: File,
+  uploaderId: number | null,
+  options: StoreUploadedImageOptions & { deferDbInsert: true },
+): Promise<{ asset: MediaAssetDTO; insertStmt: D1PreparedStatement }>;
+export async function storeUploadedImage(
+  c: RouterContext<ServerEnv>,
+  file: File,
+  uploaderId: number | null,
+  options?: StoreUploadedImageOptions,
+): Promise<MediaAssetDTO | { asset: MediaAssetDTO; insertStmt: D1PreparedStatement }> {
+  const isSvg = file.type === "image/svg+xml";
+  const maxBytes = options?.maxBytes ?? (isSvg ? MAX_SVG_UPLOAD_BYTES : MAX_UPLOAD_BYTES);
+  if (file.size <= 0 || file.size > maxBytes) {
+    throw new AppError("VALIDATION_ERROR", 400, "media.fileSizeRange");
+  }
+
+  const ext = ALLOWED_IMAGE_MIME_TO_EXT[file.type];
+  if (!ext) {
+    throw new AppError("VALIDATION_ERROR", 400, "media.unsupportedFileType");
+  }
+
+  let bytes: Uint8Array = new Uint8Array(await file.arrayBuffer());
+  if (file.type === "image/svg+xml") {
+    if (options?.verifyMagicBytes) {
+      throw new AppError("VALIDATION_ERROR", 400, "media.unsupportedFileType");
+    }
+    const rawSvg = new TextDecoder().decode(bytes);
+    const sanitizedSvg = (await sanitizeRenderedHtml(rawSvg)).trim();
+    if (!/<svg\b/i.test(sanitizedSvg)) {
+      throw new AppError("VALIDATION_ERROR", 400, "media.unsupportedFileType");
+    }
+    bytes = new TextEncoder().encode(sanitizedSvg);
+  } else if (options?.verifyMagicBytes) {
+    const detected = sniffImageMimeFromBytes(bytes.subarray(0, 16));
+    if (!detected || detected.mimeType !== file.type) {
+      throw new AppError("VALIDATION_ERROR", 400, "media.unsupportedFileType");
+    }
+  }
+
+  const now = new Date();
+  const yyyy = now.getUTCFullYear();
+  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const [s3Cfg, rawR2Cache] = await Promise.all([
+    options?.preloadedS3Cfg !== undefined
+      ? Promise.resolve(options.preloadedS3Cfg)
+      : readSetting<StoredStorageConfig>(c.get("db"), SETTING_KEYS.STORAGE_S3, DEFAULT_STORAGE_S3),
+    readSetting<unknown>(c.get("db"), SETTING_KEYS.R2_CACHE_CONFIG, null),
+  ]);
+  const mediaCacheControl = buildR2CacheControl(
+    normalizeR2CacheConfig(rawR2Cache).media,
+    DEFAULT_MEDIA_CACHE_CONTROL,
+  );
+  const key = joinStorageKey(
+    s3Cfg.s3Folder ?? "",
+    `uploads/${yyyy}/${mm}/${crypto.randomUUID()}.${ext}`,
+  );
+
+  const { url, backend } = await putStorageObject(
+    c.env,
+    s3Cfg,
+    key,
+    bytes,
+    file.type,
+    mediaCacheControl,
+  );
+
+  const createdAt = new Date().toISOString();
+  const rowData = {
+    key,
+    url,
+    mime_type: file.type,
+    size_bytes: file.size,
+    ...(options?.width && options.width > 0 ? { width: Math.round(options.width) } : {}),
+    ...(options?.height && options.height > 0 ? { height: Math.round(options.height) } : {}),
+    storage_backend: backend,
+    uploader_id: uploaderId,
+    created_at: createdAt,
+  };
+
+  if (options?.deferDbInsert) {
+    return {
+      asset: {
+        id: 0,
+        key,
+        url,
+        mimeType: file.type,
+        sizeBytes: file.size,
+        width: options.width ?? null,
+        height: options.height ?? null,
+        storageBackend: backend,
+        uploaderId,
+        createdAt,
+        referenceCount: 0,
+        references: [],
+        categories: [],
+        variants: [],
+      },
+      insertStmt: prepInsert(c.get("db"), "media_assets", rowData),
+    };
+  }
+
+  const inserted = await insertRow(c.get("db"), "media_assets", rowData);
+  const dto = toMediaDto(inserted);
+
+  if (options?.pregeneratedVariants && options.pregeneratedVariants.length > 0) {
+    try {
+      dto.variants = await storeMediaVariants(
+        c.env,
+        c.get("db"),
+        inserted,
+        options.pregeneratedVariants,
+        {
+          s3Cfg,
+        },
+      );
+    } catch {
+      dto.variants = [];
+    }
+  } else if (
+    resolveImagesBinding(c.env) &&
+    isCompressibleImageMime(file.type, { allowAnimated: true })
+  ) {
+    await enqueueTask(c.env, {
+      type: "media-compress",
+      data: { assetId: inserted.id, overwrite: false },
+    });
+  }
+
+  return dto;
+}

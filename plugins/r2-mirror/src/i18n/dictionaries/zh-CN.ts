@@ -1,0 +1,48 @@
+export const r2MirrorAdmin = {
+  adminSettings: {
+    mirrorBannerTitle: "建议首次生成静态页面缓存",
+    mirrorBannerDesc:
+      "检测到已绑定静态页面缓存存储桶（{{name}}），但尚未生成静态 HTML 缓存。点击下方按钮完成首次生成后，后续发布与编辑会自动增量更新。",
+    mirrorStaleTitle: "静态页面缓存待刷新",
+    mirrorStaleBadge: "待刷新",
+    mirrorStaleDesc:
+      "主题、站点配置或模块等全站级改动已保存，但尚未同步到 R2 静态页面缓存。你可以先完成所有调整，再一次性全量刷新。",
+    mirrorRebuildNow: "立即刷新静态缓存",
+    mirrorRebuildRequiredToast:
+      "改动已保存。全站级变更不会自动全量重建，完成全部调整后请点击右下角提示中的「立即刷新静态缓存」。",
+    mirrorSection: "静态页面加速",
+    r2CacheSection: "静态缓存策略",
+    r2CacheSectionDesc:
+      "配置静态 HTML 页面与媒体对象的 Cache-Control 响应头。HTML 页面默认不设置 max-age（no-cache），保存后将标记静态缓存为待刷新，请按需点击「立即刷新静态缓存」使新响应头生效。",
+    r2CacheHtmlTitle: "HTML 页面",
+    r2CacheHtmlDesc: "文章、页面、首页、归档与标签页（默认 no-cache，不设置 max-age）",
+    r2CacheFeedsTitle: "订阅与站点地图",
+    r2CacheFeedsDesc: "RSS、Atom、JSON Feed 与 sitemap.xml",
+    r2CacheMediaTitle: "媒体资源",
+    r2CacheMediaDesc: "新上传的图片与派生缩略图（/blob/*），含 R2 对象元数据与响应头",
+    r2CachePolicyLabel: "缓存策略",
+    r2CachePolicyNoCache: "每次向源站/边缘协商验证（no-cache）",
+    r2CachePolicyRevalidate: "边缘缓存 + 浏览器每次验证（public, no-cache）",
+    r2CachePolicyPublic: "公开缓存（public, max-age）",
+    r2CachePolicyImmutable: "永久不可变缓存（immutable）",
+    r2CachePolicyNoStore: "禁止任何缓存（no-store）",
+    r2CachePolicyCustom: "自定义 Cache-Control",
+    r2CacheMaxAge: "max-age（秒）",
+    r2CacheSMaxAge: "s-maxage（秒，可选）",
+    r2CacheSwr: "stale-while-revalidate（秒，可选）",
+    r2CacheCustomHeader: "自定义 Cache-Control 值",
+    r2CachePreview: "生效响应头",
+    mirrorSectionDesc:
+      "将公开页面预渲染为静态 HTML 存入 Cloudflare R2，实现静态站级访问速度。发布、编辑与评论时会自动增量更新对应页面；主题切换、站点设置、模块开关或批量导入等全站级变更会标记缓存为待刷新，完成全部调整后可一键全量重建。",
+    mirrorSyncedPages: "已缓存 {{count}} 个静态页面",
+    mirrorSyncNow: "立即生成静态缓存",
+    mirrorRebuild: "重新全量生成",
+    mirrorSyncing: "正在生成...",
+    mirrorSynced: "静态页面缓存已更新：写入 {{written}} 个文件，耗时 {{durationMs}} ms。",
+    mirrorSyncFailed: "更新静态页面缓存失败",
+    mirrorSyncStarted: "已启动后台全量缓存生成，可安全关闭页面。",
+    mirrorProgressPreparing: "正在后台准备静态缓存生成任务...",
+    mirrorProgressRunning: "正在后台生成静态页面缓存：{{completed}} / {{total}} 页（{{percent}}%）",
+    mirrorBackgroundHint: "此任务在 Cloudflare Worker 服务端后台执行，可随时离开本页或关闭浏览器。",
+  },
+} as const;

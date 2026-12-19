@@ -1,0 +1,60 @@
+export const commentsAdmin = {
+  admin: {
+    comments: "コメント",
+  },
+  adminComments: {
+    pending: "承認待ち",
+    approved: "承認済み",
+    rejected: "拒否",
+    empty: "コメントはありません",
+    onEntry: "対象記事: {{title}}",
+    approve: "承認",
+    reject: "拒否",
+    loadFailed: "読み込みに失敗しました",
+    selectedCount: "{{count}} 件選択中",
+    selectComment: "{{author}} のコメントを選択",
+    batchApprove: "一括承認",
+    batchReject: "一括却下",
+    batchDelete: "一括削除",
+    batchApproved: "{{count}} 件のコメントを承認しました",
+    batchRejected: "{{count}} 件のコメントを却下しました",
+    batchDeleted: "{{count}} 件のコメントを削除しました",
+    viewAll: "すべてのコメント",
+    viewByEntry: "記事別に表示",
+    backToEntries: "記事一覧へ",
+    filterByEntry: "記事で絞り込み",
+    allEntries: "すべての記事",
+    editEntry: "記事を編集",
+    commentsCount: "{{count}} 件のコメント",
+    pendingCount: "{{count}} 件の承認待ち",
+    latestCommentAt: "最新コメント {{time}}",
+    noCommentedEntries: "コメントのある記事はまだありません",
+    viewEntryComments: "この記事のコメントをすべて表示",
+    editTitle: "コメントを編集",
+    contentLabel: "コメント内容",
+    contentPlaceholder: "コメント内容を入力...",
+    updated: "コメントを更新しました",
+  },
+  adminSettings: {
+    commentsRequireApproval: "新しいコメントに承認を必須とする",
+    commentsNotifyOnReply: "コメントに返信があったときに読者へメール通知する",
+    commentsNotifyOnReplyDesc:
+      "コメントに承認済みの返信が投稿された際、元の投稿者のメールアドレスへ通知を送信します（有効なメール通知チャネルが必要）。",
+    commentsNotifyOnApproval: "承認待ちコメントが承認されたときに読者へメール通知する",
+    commentsNotifyOnApprovalDesc:
+      "管理者が承認待ちコメントを承認した際、投稿者のメールアドレスへ通知を送信します。",
+  },
+  adminConfirm: {
+    deleteCommentTitle: "コメントを削除",
+    deleteCommentDesc:
+      "{{author}} のコメントを削除してもよろしいですか？この操作は取り消せません。",
+    rejectCommentTitle: "コメントを却下",
+    rejectCommentDesc: "{{author}} のコメントを却下しますか？公開ページには表示されなくなります。",
+    batchRejectCommentsTitle: "コメントを一括却下",
+    batchRejectCommentsDesc:
+      "選択した {{count}} 件のコメントを却下しますか？公開ページには表示されなくなります。",
+    batchDeleteCommentsTitle: "コメントを一括削除",
+    batchDeleteCommentsDesc:
+      "選択した {{count}} 件のコメントを完全に削除しますか？この操作は取り消せません。",
+  },
+} as const;

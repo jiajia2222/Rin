@@ -1,0 +1,88 @@
+import "@openrin/blog-core/events";
+import { prepareCacheEpochBumpStatement } from "@openrin/core";
+import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
+import { defineServerPlugin } from "@openrin/plugin-kernel/server";
+import { registerMcpToolList } from "@openrin/server/mcp-helpers";
+import { registerMomentsServerErrors } from "./i18n/server-errors.ts";
+import { MOMENTS_MIGRATIONS } from "./migrations.ts";
+import { MOMENTS_MCP_TOOLS } from "./server/mcp-tools.ts";
+
+registerMomentsServerErrors();
+
+export { MOMENTS_MIGRATIONS };
+
+export const momentsServerPlugin = defineServerPlugin({
+  id: "moments",
+  name: "Moments",
+  description: "Lightweight short-form status stream and microblog",
+  defaultEnabled: true,
+  ownedTables: ["moments"],
+  migrations: MOMENTS_MIGRATIONS,
+  inject: { required: ["router"], optional: ["queue", "mcp"] },
+  apply(ctx) {
+    const router = ctx.require("router");
+    ctx.onDispose(
+      router.lazy("/v1/moments", () =>
+        import("./server/moments.ts").then((m) => m.createMomentsRoutes(ctx.emit)),
+      ),
+    );
+
+    ctx.on("sitemap:urls", (urls) => [
+      ...urls,
+      { path: "/moments", changefreq: "daily", priority: 0.6 },
+    ]);
+
+    ctx.inject(["queue"], (qPluginCtx) => {
+      const queue = qPluginCtx.require("queue");
+      qPluginCtx.onDispose(
+        queue.register("moments:compile", async (data, qCtx) => {
+          const momentId = Number(data.momentId);
+          if (!Number.isInteger(momentId) || momentId < 1) return;
+          const db = qCtx.db as unknown as D1Database;
+          const row = await db
+            .prepare("SELECT id, content_md, translations_json FROM moments WHERE id = ? LIMIT 1")
+            .bind(momentId)
+            .first<{ id: number; content_md: string; translations_json: string }>();
+          if (!row) return;
+
+          const compiled = await renderMarkdownEdgeFallback(row.content_md);
+          let nextTranslationsJson = row.translations_json || "{}";
+          try {
+            const parsed = JSON.parse(nextTranslationsJson) as Record<
+              string,
+              { contentMd?: string; renderedHtml?: string }
+            >;
+            if (parsed && typeof parsed === "object") {
+              const updated: Record<string, { contentMd: string; renderedHtml: string }> = {};
+              for (const [loc, tr] of Object.entries(parsed)) {
+                if (tr?.contentMd) {
+                  updated[loc] = {
+                    contentMd: tr.contentMd,
+                    renderedHtml: (await renderMarkdownEdgeFallback(tr.contentMd)).renderedHtml,
+                  };
+                }
+              }
+              nextTranslationsJson = JSON.stringify(updated);
+            }
+          } catch {
+            // Keep existing translations JSON if malformed
+          }
+
+          const nowIso = new Date().toISOString();
+          await db.batch([
+            db
+              .prepare(
+                "UPDATE moments SET rendered_html = ?, translations_json = ?, updated_at = ? WHERE id = ?",
+              )
+              .bind(compiled.renderedHtml, nextTranslationsJson, nowIso, momentId),
+            prepareCacheEpochBumpStatement(db, nowIso),
+          ]);
+        }),
+      );
+    });
+
+    registerMcpToolList(ctx, MOMENTS_MCP_TOOLS);
+  },
+});
+
+export default momentsServerPlugin;

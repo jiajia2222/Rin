@@ -1,0 +1,21 @@
+export const commentsPublic = {
+  comments: {
+    title: "Comments",
+    empty: "No comments yet.",
+    nameLabel: "Name *",
+    emailLabel: "Email",
+    websiteLabel: "Website",
+    contentPlaceholder: "Write a comment...",
+    submit: "Post comment",
+    submitting: "Posting...",
+    write: "Write a comment",
+    reply: "Reply",
+    replyingTo: "Replying to {{name}}",
+    repliedTo: "Replied to {{name}}",
+    pendingNotice: "Comment submitted for moderation.",
+    pendingBadge: "Pending review",
+    approvedNotice: "Comment published!",
+    authorBadge: "Author",
+    turnstileRequired: "Please complete the verification check first",
+  },
+} as const;
