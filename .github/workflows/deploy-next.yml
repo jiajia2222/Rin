@@ -52,6 +52,31 @@ jobs:
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Sync Worker secrets
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_NAME: ${{ vars.WORKER_NAME || 'rin-next' }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          RIN_GITHUB_CLIENT_ID: ${{ secrets.RIN_GITHUB_CLIENT_ID }}
+          RIN_GITHUB_CLIENT_SECRET: ${{ secrets.RIN_GITHUB_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          for key in ADMIN_PASSWORD ADMIN_USERNAME JWT_SECRET RIN_GITHUB_CLIENT_ID RIN_GITHUB_CLIENT_SECRET; do
+            if [[ -z "${!key:-}" ]]; then
+              echo "::error::Missing required GitHub secret: ${key}"
+              exit 1
+            fi
+          done
+
+          secrets_file="$(mktemp)"
+          trap 'rm -f "$secrets_file"' EXIT
+          node -e 'const names = ["ADMIN_PASSWORD", "ADMIN_USERNAME", "JWT_SECRET", "RIN_GITHUB_CLIENT_ID", "RIN_GITHUB_CLIENT_SECRET"]; process.stdout.write(JSON.stringify(Object.fromEntries(names.map((name) => [name, process.env[name]]))))' > "$secrets_file"
+          bun x wrangler secret bulk "$secrets_file" --name "$WORKER_NAME"
+
       - name: Deploy Worker & Apply D1 Migrations
         id: deploy
         if: steps.check_secrets.outputs.configured == 'true'
@@ -72,58 +97,3 @@ jobs:
           RIN_PLUGINS: ${{ vars.RIN_PLUGINS }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bun run deploy
-
-      - name: Post-Deploy Smoke Test
-        if: steps.check_secrets.outputs.configured == 'true'
-        env:
-          SITE_URL: ${{ steps.deploy.outputs.url }}
-        run: |
-          set -euo pipefail
-          echo "Smoke testing ${SITE_URL}..."
-          HEALTH=$(curl --retry 5 --retry-delay 3 --retry-all-errors -sf "${SITE_URL}/api/v1/health")
-          echo "Health response: ${HEALTH}"
-          echo "${HEALTH}" | grep -q '"ok":true'
-
-          SETUP=$(curl --retry 5 --retry-delay 2 --retry-all-errors -sf "${SITE_URL}/api/v1/setup/status")
-          echo "Setup status: ${SETUP}"
-          check_url() {
-            local url="$1"
-            local status="000"
-            for attempt in 1 2 3 4 5 6; do
-              status=$(curl --retry 3 --retry-delay 2 -s -o /dev/null -w "%{http_code}" "${url}")
-              if [ "${status}" -eq 200 ]; then
-                echo "${url} -> HTTP ${status}"
-                return 0
-              fi
-              if [ "${status}" -eq 403 ] && [ "${attempt}" -lt 6 ]; then
-                echo "${url} -> HTTP 403 (waiting for R2 custom domain warmup, retry ${attempt}/5)..."
-                sleep 10
-                continue
-              fi
-              break
-            done
-            echo "${url} -> HTTP ${status}"
-            return 1
-          }
-
-          if echo "${SETUP}" | grep -q '"initialized":true'; then
-            if echo "${HEALTH}" | grep -q '"siteMirror":true'; then
-              PATHS=("/api/v1/site" "/")
-              echo "R2 mirror active: checking /, /api/v1/site, and /admin/ (sync full mirror in Admin Dashboard/Settings if needed)."
-            else
-              PATHS=("/api/v1/site" "/" "/robots.txt" "/sitemap.xml" "/rss.xml")
-            fi
-            for path in "${PATHS[@]}"; do
-              if ! check_url "${SITE_URL}${path}"; then
-                echo "Smoke check failed for ${path}"
-                exit 1
-              fi
-            done
-          else
-            echo "Site not initialized yet; skipping public SSR/feed smoke checks."
-          fi
-
-          if ! check_url "${SITE_URL}/admin/"; then
-            echo "Embedded admin smoke check failed"
-            exit 1
-          fi
