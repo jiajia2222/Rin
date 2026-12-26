@@ -2,15 +2,34 @@ export const BLOG_SETTING_KEYS = {
   MEDIA_COMPRESS_JOB: "media.compress_job",
   AI_TRANSLATE_JOB: "ai.translate_job",
   COMMENTS_CONFIG: "comments.config",
+  ENTRIES_CONFIG: "entries.config",
   FRIENDS_CONFIG: "friends.config",
   FRIENDS_NOTICE: "friends.notice",
   ANALYTICS_INSIGHTS_STATE: "analytics.insights.state",
 } as const;
 
+export interface StoredEntriesConfig {
+  postPermalinkFormat:
+    | "/post/:slug"
+    | "/posts/:slug"
+    | "/post/:year/:month/:slug"
+    | "/:year/:month/:slug"
+    | "/post/:id";
+  autoCoverFromContent?: boolean;
+}
+
+export const DEFAULT_ENTRIES_CONFIG: StoredEntriesConfig = {
+  postPermalinkFormat: "/post/:slug",
+  autoCoverFromContent: false,
+};
+
 export interface StoredCommentsConfig {
   requireApproval: boolean;
   notifyOnReply: boolean;
   notifyOnApproval: boolean;
+  cooldownSeconds: number;
+  gravatarEnabled?: boolean;
+  gravatarBaseUrl?: string;
 }
 
 export interface MirrorSyncJobDTO {
@@ -37,6 +56,7 @@ export interface MirrorStatusDTO {
   job?: MirrorSyncJobDTO | null;
   needsRebuild?: boolean;
   dirtyUpdatedAt?: string | null;
+  staleEntryCount?: number;
 }
 
 export interface MirrorSyncResponseDTO {

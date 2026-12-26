@@ -6,47 +6,47 @@ import type {
   AnalyticsGroupBy,
   AnalyticsMetricChartDTO,
   AnalyticsSeriesDTO,
+  AnalyticsStorageStatsDTO,
   AnalyticsTimeseriesResponseDTO,
 } from "@openrin/blog-core/contracts";
-import {
-  RinButton,
-  RinColumn,
-  RinGrid,
-  RinPopover,
-  RinRow,
-  RinSegmented,
-  toast,
-} from "@openrin/ui";
-import { Database, RefreshCw } from "lucide-vue-next";
-import { computed, onMounted, ref, watch } from "vue";
+import { RinButton, RinColumn, RinGrid, RinRow, RinSegmented, toast } from "@openrin/ui";
+import { RefreshCw } from "lucide-vue-next";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { analyticsInsightsApi } from "./api.ts";
 import DashboardChartCard from "./DashboardChartCard.vue";
 import {
   type DashboardChart,
   type DashboardChartSeries,
   type DashboardTime,
-  formatCompactBytes,
   formatRegionLabel,
   GROUP_BY_KEYS,
   resolveGranularity,
   resolveTimeWindow,
 } from "./model.ts";
+import StorageStatusPopover from "./StorageStatusPopover.vue";
 import TimeRangeControl from "./TimeRangeControl.vue";
 import "./styles.less";
 
+const RecentVisitsView = defineAsyncComponent(() => import("./RecentVisitsView.vue"));
+
 const { t, locale } = useAdminI18n();
 
+const activeTab = ref<"charts" | "recent">("charts");
+const refreshSeq = ref(0);
 const time = ref<DashboardTime>("24h");
 const groupBy = ref<AnalyticsGroupBy>("metric");
 const granularity = ref<AnalyticsGranularity>("auto");
 const loading = ref(true);
 const refreshing = ref(false);
-const compacting = ref(false);
-const storageOpen = ref(false);
 const data = ref<AnalyticsTimeseriesResponseDTO | null>(null);
 
 const resolvedWindow = computed(() => resolveTimeWindow(time.value));
 const numberFmt = computed(() => new Intl.NumberFormat(locale.value));
+
+const tabOptions = computed(() => [
+  { value: "charts", label: t("adminInsights.tabCharts") },
+  { value: "recent", label: t("adminInsights.tabRecent") },
+]);
 
 const groupOptions = computed(() =>
   GROUP_BY_KEYS.map((value) => ({
@@ -55,6 +55,7 @@ const groupOptions = computed(() =>
       `adminInsights.group${value.charAt(0).toUpperCase()}${value.slice(1)}` as
         | "adminInsights.groupMetric"
         | "adminInsights.groupPage"
+        | "adminInsights.groupReferer"
         | "adminInsights.groupRegion"
         | "adminInsights.groupIp",
     ),
@@ -81,6 +82,10 @@ function formatSeriesLabel(item: AnalyticsSeriesDTO, kind: "visits" | "comments"
   }
   if (groupBy.value === "region") {
     return formatRegionLabel(item.id, locale.value, t("adminInsights.unknownRegion"));
+  }
+  if (groupBy.value === "referer") {
+    if (item.id === "direct") return t("adminInsights.refererDirect");
+    if (item.id === "internal") return t("adminInsights.refererInternal");
   }
   if (groupBy.value === "ip" && item.id === "unknown") {
     return t("adminInsights.unknownIp");
@@ -118,7 +123,10 @@ const useFullWidthCards = computed(
   () => visitsChart.value.series.length > 4 || commentsChart.value.series.length > 4,
 );
 
+let fetchSeq = 0;
+
 async function fetchTimeseries() {
+  const reqSeq = ++fetchSeq;
   if (data.value) refreshing.value = true;
   else loading.value = true;
   const win = resolveTimeWindow(time.value);
@@ -127,40 +135,38 @@ async function fetchTimeseries() {
     granularity.value = effectiveGranularity;
   }
   try {
-    data.value = await analyticsInsightsApi.getTimeseries({
+    const res = await analyticsInsightsApi.getTimeseries({
       startAt: win.startAt,
       endAt: win.endAt,
       granularity: effectiveGranularity,
       groupBy: groupBy.value,
     });
+    if (reqSeq !== fetchSeq) return;
+    data.value = res;
+    refreshSeq.value += 1;
   } catch {
+    if (reqSeq !== fetchSeq) return;
     toast.error(t("adminInsights.loadFailed"));
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (reqSeq === fetchSeq) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
-async function handleCompactNow() {
-  if (compacting.value) return;
-  compacting.value = true;
-  try {
-    const res = await analyticsInsightsApi.compactStorage();
-    if (data.value) {
-      data.value = { ...data.value, storage: res.storage };
-    }
-    toast.success(
-      t("adminInsights.storageCompacted", {
-        rolled1: res.rolled5mTo1h,
-        rolled2: res.rolled1hTo1d,
-        pruned: res.prunedExpired + res.foldedTailRows + res.prunedOverflowRows,
-      }),
-    );
-    await fetchTimeseries();
-  } catch {
-    toast.error(t("adminInsights.compactFailed"));
-  } finally {
-    compacting.value = false;
+function handleCompacted(storage: AnalyticsStorageStatsDTO) {
+  if (data.value) {
+    data.value = { ...data.value, storage };
+  }
+  void fetchTimeseries();
+}
+
+function handleRefresh() {
+  if (activeTab.value === "charts") {
+    void fetchTimeseries();
+  } else {
+    refreshSeq.value += 1;
   }
 }
 
@@ -171,116 +177,86 @@ watch([time, groupBy, granularity], () => {
 onMounted(() => {
   void fetchTimeseries();
 });
+
+onBeforeUnmount(() => {
+  fetchSeq += 1;
+});
 </script>
 
 <template>
   <RinColumn :gap="4" class="rin-insights-panel">
     <RinRow align="center" justify="between" :gap="3" wrap>
-      <h2 class="rin-text" data-size="sm" data-weight="semibold">
-        {{ t("adminInsights.heading") }}
-      </h2>
+      <RinRow align="center" :gap="3" wrap>
+        <h2 class="rin-text" data-size="sm" data-weight="semibold">
+          {{ t("adminInsights.heading") }}
+        </h2>
+        <RinSegmented
+          :aria-label="t('adminInsights.heading')"
+          :model-value="activeTab"
+          :options="tabOptions"
+          @update:model-value="activeTab = $event as 'charts' | 'recent'"
+        />
+      </RinRow>
 
       <RinRow :gap="2" align="center">
-        <RinPopover v-model:open="storageOpen" align="end" content-class="rin-insights-storage-popover">
-          <template #trigger>
-            <RinButton variant="ghost" size="sm">
-              <Database :size="14" />
-              <span>{{ t("adminInsights.storageButton") }}</span>
-            </RinButton>
-          </template>
-          <RinColumn :gap="3">
-            <span class="rin-text" data-size="sm" data-weight="semibold">
-              {{ t("adminInsights.storageTitle") }}
-            </span>
-            <RinColumn :gap="2" class="rin-text" data-size="xs">
-              <RinRow align="center" justify="between">
-                <span class="rin-text" data-tone="muted">{{ t("adminInsights.storageRows") }}</span>
-                <span class="rin-insights-numeric">{{ numberFmt.format(data?.storage.totalRows ?? 0) }}</span>
-              </RinRow>
-              <RinRow align="center" justify="between">
-                <span class="rin-text" data-tone="muted">{{ t("adminInsights.storageSize") }}</span>
-                <span class="rin-insights-numeric">{{ formatCompactBytes(data?.storage.estimatedBytes ?? 0) }}</span>
-              </RinRow>
-              <RinRow align="center" justify="between">
-                <span class="rin-text" data-tone="muted">{{ t("adminInsights.storageTier5m") }}</span>
-                <span class="rin-insights-numeric">{{ numberFmt.format(data?.storage.tiers.fine5m ?? 0) }}</span>
-              </RinRow>
-              <RinRow align="center" justify="between">
-                <span class="rin-text" data-tone="muted">{{ t("adminInsights.storageTier1h") }}</span>
-                <span class="rin-insights-numeric">{{ numberFmt.format(data?.storage.tiers.hourly1h ?? 0) }}</span>
-              </RinRow>
-              <RinRow align="center" justify="between">
-                <span class="rin-text" data-tone="muted">{{ t("adminInsights.storageTier1d") }}</span>
-                <span class="rin-insights-numeric">{{ numberFmt.format(data?.storage.tiers.daily1d ?? 0) }}</span>
-              </RinRow>
-              <RinRow align="center" justify="between">
-                <span class="rin-text" data-tone="muted">{{ t("adminInsights.storageLastCompact") }}</span>
-                <span class="rin-insights-numeric">
-                  {{
-                    data?.storage.lastCompactedAt
-                      ? new Date(data.storage.lastCompactedAt).toLocaleString(locale)
-                      : t("adminInsights.storageNever")
-                  }}
-                </span>
-              </RinRow>
-            </RinColumn>
-            <RinButton
-              variant="secondary"
-              size="sm"
-              :disabled="compacting"
-              @click="handleCompactNow"
-            >
-              {{ compacting ? t("adminInsights.storageCompacting") : t("adminInsights.storageCompactNow") }}
-            </RinButton>
-          </RinColumn>
-        </RinPopover>
+        <StorageStatusPopover
+          :fallback-storage="data?.storage ?? null"
+          :refresh-seq="refreshSeq"
+          @compacted="handleCompacted"
+        />
 
-        <RinButton variant="ghost" size="sm" :disabled="refreshing" @click="fetchTimeseries">
+        <RinButton variant="ghost" size="sm" :disabled="refreshing" @click="handleRefresh">
           <RefreshCw :size="14" />
           <span>{{ t("adminInsights.refresh") }}</span>
         </RinButton>
       </RinRow>
     </RinRow>
 
-    <TimeRangeControl
-      v-model:time="time"
-      v-model:granularity="granularity"
-      :window="resolvedWindow"
-    />
+    <RecentVisitsView v-if="activeTab === 'recent'" :refresh-seq="refreshSeq" />
 
-    <RinSegmented
-      :model-value="groupBy"
-      :options="groupOptions"
-      @update:model-value="groupBy = $event as AnalyticsGroupBy"
-    />
-
-    <AdminSkeleton
-      v-if="loading && !data"
-      variant="inline"
-      :label="t('common.loading')"
-    />
-
-    <RinGrid
-      v-else
-      :cols="useFullWidthCards ? 1 : 2"
-      :gap="4"
-      :class="{ 'admin-list-refreshing': refreshing }"
-      class="rin-insights-charts-grid"
-    >
-      <DashboardChartCard
-        :title="t('adminInsights.visitsTitle')"
-        :total-label="numberFmt.format(data?.visits.total ?? 0)"
-        :bucket-label="bucketWidthLabel"
-        :chart="visitsChart"
-        :has-data="(data?.visits.total ?? 0) > 0"
+    <template v-else>
+      <TimeRangeControl
+        v-model:time="time"
+        v-model:granularity="granularity"
+        :window="resolvedWindow"
       />
-      <DashboardChartCard
-        :title="t('adminInsights.commentsTitle')"
-        :total-label="numberFmt.format(data?.comments.total ?? 0)"
-        :bucket-label="bucketWidthLabel"
-        :chart="commentsChart"
-        :has-data="(data?.comments.total ?? 0) > 0"
+
+      <RinSegmented
+        role="group"
+        :aria-label="t('adminInsights.heading')"
+        :model-value="groupBy"
+        :options="groupOptions"
+        @update:model-value="groupBy = $event as AnalyticsGroupBy"
       />
-    </RinGrid>
+
+      <AdminSkeleton
+        v-if="loading && !data"
+        variant="inline"
+        :label="t('common.loading')"
+      />
+
+      <RinGrid
+        v-else
+        :cols="useFullWidthCards ? 1 : 2"
+        :gap="4"
+        :class="{ 'admin-list-refreshing': refreshing }"
+        class="rin-insights-charts-grid"
+      >
+        <DashboardChartCard
+          :title="t('adminInsights.visitsTitle')"
+          :total-label="numberFmt.format(data?.visits.total ?? 0)"
+          :bucket-label="bucketWidthLabel"
+          :chart="visitsChart"
+          :has-data="(data?.visits.total ?? 0) > 0"
+        />
+        <DashboardChartCard
+          :title="t('adminInsights.commentsTitle')"
+          :total-label="numberFmt.format(data?.comments.total ?? 0)"
+          :bucket-label="bucketWidthLabel"
+          :chart="commentsChart"
+          :has-data="(data?.comments.total ?? 0) > 0"
+        />
+      </RinGrid>
+    </template>
   </RinColumn>
 </template>

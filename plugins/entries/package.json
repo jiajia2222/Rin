@@ -1,6 +1,6 @@
 {
   "name": "@openrin/plugin-entries",
-  "version": "1.0.2-dev",
+  "version": "1.2.13-dev",
   "description": "Multilingual posts, pages, and AI entry translation",
   "license": "MIT",
   "repository": {
@@ -27,6 +27,7 @@
     "./migrations": "./src/migrations.ts",
     "./styles.less": "./src/styles.less",
     "./island-admin-actions": "./src/island-admin-actions.ts",
+    "./island-unlock": "./src/island-unlock.ts",
     "./rin.plugin.json": "./rin.plugin.json",
     "./feeds": "./src/server/feeds.ts",
     "./sitemap": "./src/server/sitemap.ts"
@@ -40,21 +41,21 @@
   },
   "dependencies": {
     "@openrin/blog-admin": "workspace:*",
-    "@openrin/contracts": "1.0.1",
-    "@openrin/core": "1.0.1",
-    "@openrin/db": "1.0.1",
-    "@openrin/i18n": "1.0.1",
-    "@openrin/markdown": "1.0.1",
-    "@openrin/plugin-kernel": "1.0.1",
-    "@openrin/server": "1.0.1",
-    "@openrin/theme-sdk": "1.0.1",
-    "@openrin/ui": "1.0.1",
+    "@openrin/contracts": "1.2.12",
+    "@openrin/core": "1.2.12",
+    "@openrin/db": "1.2.12",
+    "@openrin/i18n": "1.2.12",
+    "@openrin/markdown": "1.2.12",
+    "@openrin/plugin-kernel": "1.2.12",
+    "@openrin/server": "1.2.12",
+    "@openrin/theme-sdk": "1.2.12",
+    "@openrin/ui": "1.2.12",
     "lucide": "^1.0.0",
     "lucide-vue-next": "^1.0.0",
-    "@openrin/admin-runtime": "1.0.1",
-    "@openrin/admin-ui": "1.0.1",
+    "@openrin/admin-runtime": "1.2.12",
+    "@openrin/admin-ui": "1.2.12",
     "@openrin/blog-core": "workspace:*",
-    "@openrin/jsx": "1.0.1"
+    "@openrin/jsx": "1.2.12"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "latest",

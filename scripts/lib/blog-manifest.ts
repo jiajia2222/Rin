@@ -8,6 +8,7 @@ export const BLOG_PACKAGE_DIRS = [
   "plugins/entries",
   "plugins/media",
   "plugins/tags",
+  "plugins/categories",
   "plugins/comments",
   "plugins/search",
   "plugins/moments",
@@ -17,6 +18,7 @@ export const BLOG_PACKAGE_DIRS = [
   "plugins/ai-summary",
   "plugins/importer",
   "plugins/r2-mirror",
+  "plugins/revisions",
   "packages/preset-blog",
 ] as const;
 
@@ -26,6 +28,7 @@ export const VUE_BLOG_PACKAGE_DIRS = new Set<BlogPackageDir>([
   "packages/blog-admin",
   "plugins/entries",
   "plugins/media",
+  "plugins/categories",
   "plugins/comments",
   "plugins/moments",
   "plugins/friends",
@@ -34,6 +37,7 @@ export const VUE_BLOG_PACKAGE_DIRS = new Set<BlogPackageDir>([
   "plugins/ai-summary",
   "plugins/importer",
   "plugins/r2-mirror",
+  "plugins/revisions",
 ]);
 
 export const BUNDLED_BLOG_PACKAGE_DIRS = new Set<BlogPackageDir>([
@@ -43,7 +47,7 @@ export const BUNDLED_BLOG_PACKAGE_DIRS = new Set<BlogPackageDir>([
   "plugins/tags",
 ]);
 
-export type PublishExportTarget = string | { types: string; default: string };
+type PublishExportTarget = string | { types: string; default: string };
 
 export interface SourcePackageJson {
   name: string;
@@ -83,10 +87,24 @@ export interface PublishPackageJson {
   dependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
   peerDependenciesMeta?: Record<string, unknown>;
+  rinCommitSha?: string;
   publishConfig: { access: "public" };
 }
 
-export function rewriteExportTarget(srcTarget: string): PublishExportTarget {
+const DEV_VERSION_RE = /(?:^|[-.])dev(?:$|[.-])/i;
+const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+export interface BuildPublishManifestOptions {
+  commitSha?: string | null;
+}
+
+export function normalizeShortCommitSha(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed || !COMMIT_SHA_RE.test(trimmed)) return null;
+  return trimmed.slice(0, 7).toLowerCase();
+}
+
+function rewriteExportTarget(srcTarget: string): PublishExportTarget {
   const clean = srcTarget.replace(/^\.\/src\//, "./");
   if (clean.endsWith(".ts") || clean.endsWith(".tsx")) {
     const stem = clean.replace(/\.(ts|tsx)$/, "");
@@ -109,7 +127,7 @@ function rewriteBinMap(
   return out;
 }
 
-export function rewriteDependencies(
+function rewriteDependencies(
   deps: Record<string, string> | undefined,
   workspaceVersions: Record<string, string>,
 ): Record<string, string> | undefined {
@@ -132,6 +150,7 @@ export function rewriteDependencies(
 export function buildPublishManifest(
   source: SourcePackageJson,
   workspaceVersions: Record<string, string>,
+  options?: BuildPublishManifestOptions,
 ): PublishPackageJson {
   const exportsOut: Record<string, PublishExportTarget> = {};
   for (const [key, target] of Object.entries(source.exports ?? {})) {
@@ -144,6 +163,10 @@ export function buildPublishManifest(
 
   const rewrittenDeps = rewriteDependencies(source.dependencies, workspaceVersions);
   const rewrittenBin = rewriteBinMap(source.bin);
+  const rinCommitSha =
+    source.name === "@openrin/preset-blog" && DEV_VERSION_RE.test(source.version)
+      ? normalizeShortCommitSha(options?.commitSha)
+      : null;
 
   return {
     name: source.name,
@@ -163,6 +186,7 @@ export function buildPublishManifest(
     ...(rewrittenDeps ? { dependencies: rewrittenDeps } : {}),
     ...(source.peerDependencies ? { peerDependencies: source.peerDependencies } : {}),
     ...(source.peerDependenciesMeta ? { peerDependenciesMeta: source.peerDependenciesMeta } : {}),
+    ...(rinCommitSha ? { rinCommitSha } : {}),
     publishConfig: { access: "public" },
   };
 }

@@ -8,7 +8,6 @@ import type {
 import type { I18nSettings, SupportedLocale } from "@openrin/contracts";
 import { DEFAULT_I18N_SETTINGS, SETTING_KEYS } from "@openrin/core";
 import { chunkArray, type RinDatabase } from "@openrin/db";
-import { extractPlainText } from "@openrin/markdown/edge";
 import type { ServerEnv } from "@openrin/server";
 import { safeJsonParse } from "@openrin/server/utils";
 import {
@@ -23,6 +22,7 @@ import {
   slugify,
   toIsoDate,
 } from "./importer-parsers.ts";
+import { wordPressHtmlToMarkdown } from "./wordpress-html.ts";
 
 export { insertImportedEntry, type PreparedImportEntry };
 
@@ -32,6 +32,7 @@ export async function importMarkdownItems(params: {
   env: ServerEnv["Bindings"];
   authorId: number;
   input: ImportMarkdownInput;
+  onPublicChange?: () => void;
 }): Promise<ImportResultDTO> {
   const stats: ImportResultDTO = {
     importedEntries: 0,
@@ -133,6 +134,7 @@ export async function importMarkdownItems(params: {
     })),
     stats,
     existingSlugs,
+    onPublicChange: params.onPublicChange,
   });
 
   return stats;
@@ -144,6 +146,7 @@ export async function importWordPressXml(params: {
   env: ServerEnv["Bindings"];
   authorId: number;
   input: ImportWordPressInput;
+  onPublicChange?: () => void;
 }): Promise<ImportResultDTO> {
   const stats: ImportResultDTO = {
     importedEntries: 0,
@@ -191,8 +194,7 @@ export async function importWordPressXml(params: {
         slug: uniqueSlug,
         title,
         summary: excerpt,
-        contentMd: extractPlainText(contentHtml),
-        rawHtml: contentHtml,
+        contentMd: wordPressHtmlToMarkdown(contentHtml),
         type: postType === "page" ? "page" : "post",
         status,
         publishedAt: toIsoDate(postDate),
@@ -251,6 +253,7 @@ export async function importWordPressXml(params: {
     items: parsedItems.map((it) => ({ ...it, locale: resolvedLocale })),
     stats,
     existingSlugs,
+    onPublicChange: params.onPublicChange,
   });
 
   return stats;

@@ -13,6 +13,17 @@ export { SEARCH_MIGRATIONS };
 const FTS_BATCH_QUEUE_THRESHOLD = 40;
 const FTS_BATCH_QUEUE_CHUNK = 40;
 
+function isMissingFtsError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /(?:no such table:\s*(?:main\.)?entries_fts|no such module:\s*fts5)/i.test(msg);
+}
+
+function handleFtsSyncError(op: string, err: unknown): void {
+  if (!isMissingFtsError(err)) {
+    console.error(`[search] FTS ${op} failed:`, err);
+  }
+}
+
 async function syncEntryFtsBatch(
   targetDb: D1Database,
   action: string,
@@ -29,7 +40,7 @@ async function syncEntryFtsBatch(
           .bind(...chunk),
       ),
       50,
-    ).catch(() => {});
+    ).catch((err) => handleFtsSyncError(`batch ${action}`, err));
   } else if (action === "publish") {
     try {
       await batchStatements(
@@ -43,46 +54,20 @@ async function syncEntryFtsBatch(
         ),
         50,
       );
-      const trBatches = await batchStatements(
+      await batchStatements(
         targetDb,
         chunks.map((chunk) =>
           targetDb
             .prepare(
-              `SELECT entry_id, locale, title, summary, plain_text FROM entry_translations WHERE entry_id IN (${chunk.map(() => "?").join(", ")})`,
+              `INSERT OR REPLACE INTO entries_fts (rowid, entry_id, locale, title, summary, plain_text) ` +
+                `SELECT id, entry_id, locale, title, summary, plain_text FROM entry_translations WHERE entry_id IN (${chunk.map(() => "?").join(", ")})`,
             )
             .bind(...chunk),
         ),
         50,
       );
-      const insertStmts: D1PreparedStatement[] = [];
-      for (const res of trBatches) {
-        for (const row of (res.results ?? []) as Array<{
-          entry_id: number;
-          locale: string;
-          title: string;
-          summary: string;
-          plain_text: string;
-        }>) {
-          insertStmts.push(
-            targetDb
-              .prepare(
-                "INSERT INTO entries_fts (entry_id, locale, title, summary, plain_text) VALUES (?, ?, ?, ?, ?)",
-              )
-              .bind(
-                row.entry_id,
-                row.locale,
-                row.title ?? "",
-                row.summary ?? "",
-                row.plain_text ?? "",
-              ),
-          );
-        }
-      }
-      if (insertStmts.length > 0) {
-        await batchStatements(targetDb, insertStmts, 50);
-      }
-    } catch {
-      // Best-effort FTS batch sync
+    } catch (err) {
+      handleFtsSyncError("batch publish", err);
     }
   }
 }
@@ -94,10 +79,30 @@ export default defineServerPlugin({
   defaultEnabled: true,
   ownedTables: ["entries_fts"],
   migrations: SEARCH_MIGRATIONS,
-  inject: { required: ["db", "router"], optional: ["mcp", "queue"] },
+  inject: { required: ["db", "router"], optional: ["mcp", "queue", "cache"] },
   apply(ctx) {
     const dbSvc = ctx.require("db");
     const router = ctx.require("router");
+
+    ctx.inject(["cache"], (cacheCtx) => {
+      const cache = cacheCtx.require("cache");
+      if (cache.registerTableProvenance) {
+        cacheCtx.onDispose(
+          cache.registerTableProvenance({
+            table: "entries_fts",
+            ignore: true,
+            privateFallback: true,
+          }),
+        );
+        cacheCtx.onDispose(
+          cache.registerTableProvenance({
+            tablePrefix: "entries_fts_",
+            ignore: true,
+            privateFallback: true,
+          }),
+        );
+      }
+    });
 
     ctx.provide("search", {
       async search(query, options) {
@@ -122,18 +127,27 @@ export default defineServerPlugin({
         import("@openrin/blog-core/entry-fts"),
         targetDb
           .prepare(
-            "SELECT locale, title, summary, plain_text FROM entry_translations WHERE entry_id = ?",
+            "SELECT id, locale, title, summary, plain_text FROM entry_translations WHERE entry_id = ?",
           )
           .bind(entryId)
-          .all<{ locale: string; title: string; summary: string; plain_text: string }>(),
+          .all<{
+            id: number;
+            locale: string;
+            title: string;
+            summary: string;
+            plain_text: string;
+          }>(),
       ]);
       const payload = (trs.results ?? []).map((t) => ({
+        id: t.id,
         locale: t.locale,
         title: t.title,
         summary: t.summary,
         plainText: t.plain_text,
       }));
-      await syncEntryFts(targetDb, entryId, status, payload).catch(() => {});
+      await syncEntryFts(targetDb, entryId, status, payload).catch((err) =>
+        handleFtsSyncError(`sync entry ${entryId}`, err),
+      );
     };
 
     ctx.on("entry:after-create", async ({ entryId, status, db: reqDb }) => {
@@ -142,19 +156,24 @@ export default defineServerPlugin({
       }
     });
 
-    ctx.on("entry:after-update", async ({ entryId, status, db: reqDb }) => {
+    ctx.on("entry:after-update", async ({ entryId, status, skipFtsSync, db: reqDb }) => {
+      if (skipFtsSync) return;
       const targetDb = (reqDb ?? dbSvc.raw) as unknown as D1Database;
       if (status === "published") {
         await syncFromDb(targetDb, entryId, status);
       } else {
         const { deleteEntryFts } = await import("@openrin/blog-core/entry-fts");
-        await deleteEntryFts(targetDb, entryId).catch(() => {});
+        await deleteEntryFts(targetDb, entryId).catch((err) =>
+          handleFtsSyncError(`delete entry ${entryId}`, err),
+        );
       }
     });
 
     ctx.on("entry:after-delete", async ({ entryId, db: reqDb }) => {
       const { deleteEntryFts } = await import("@openrin/blog-core/entry-fts");
-      await deleteEntryFts((reqDb ?? dbSvc.raw) as unknown as D1Database, entryId).catch(() => {});
+      await deleteEntryFts((reqDb ?? dbSvc.raw) as unknown as D1Database, entryId).catch((err) =>
+        handleFtsSyncError(`delete entry ${entryId}`, err),
+      );
     });
 
     ctx.on("entry:after-batch", async ({ action, entryIds, db: reqDb, env }) => {
@@ -173,18 +192,58 @@ export default defineServerPlugin({
       await syncEntryFtsBatch(targetDb, action, entryIds);
     });
 
+    ctx.on("entry:plain-text-updated", async ({ db: reqDb, rows }) => {
+      if (rows.length === 0) return;
+      const targetDb = (reqDb ?? dbSvc.raw) as unknown as D1Database;
+      try {
+        const ftsResults = await targetDb.batch(
+          rows.map((item) =>
+            targetDb
+              .prepare("UPDATE entries_fts SET plain_text = ? WHERE rowid = ?")
+              .bind(item.plainText, item.translationId),
+          ),
+        );
+        const fallbackStmts: D1PreparedStatement[] = [];
+        for (let i = 0; i < rows.length; i++) {
+          if ((ftsResults[i]?.meta?.changes ?? 0) === 0) {
+            const item = rows[i]!;
+            fallbackStmts.push(
+              targetDb
+                .prepare("UPDATE entries_fts SET plain_text = ? WHERE entry_id = ? AND locale = ?")
+                .bind(item.plainText, item.entryId, item.locale),
+            );
+          }
+        }
+        if (fallbackStmts.length > 0) {
+          await targetDb.batch(fallbackStmts);
+        }
+      } catch (err) {
+        handleFtsSyncError("update plain_text", err);
+      }
+    });
+
     ctx.inject(["queue"], (qCtx) => {
       const queue = qCtx.require("queue");
       qCtx.onDispose(
-        queue.register("search:sync-fts-batch", async (data, taskCtx) => {
-          const action = typeof data.action === "string" ? data.action : "";
-          const rawIds = Array.isArray(data.entryIds) ? data.entryIds : [];
-          const entryIds = rawIds
-            .map((id) => Number(id))
-            .filter((id) => Number.isInteger(id) && id > 0);
-          if (entryIds.length === 0) return;
-          await syncEntryFtsBatch(taskCtx.db as unknown as D1Database, action, entryIds);
-        }),
+        queue.register(
+          "search:sync-fts-batch",
+          async (data, taskCtx) => {
+            const action = typeof data.action === "string" ? data.action : "";
+            const rawIds = Array.isArray(data.entryIds) ? data.entryIds : [];
+            const entryIds = rawIds
+              .map((id) => Number(id))
+              .filter((id) => Number.isInteger(id) && id > 0);
+            if (entryIds.length === 0) return;
+            await syncEntryFtsBatch(taskCtx.db as unknown as D1Database, action, entryIds);
+          },
+          {
+            pluginId: "search",
+            title: "Sync search index",
+            permission: "entries:manage:any",
+            cacheScope: "none",
+            retryable: true,
+          },
+        ),
       );
     });
 

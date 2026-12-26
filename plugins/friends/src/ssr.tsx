@@ -1,4 +1,5 @@
 /** @jsxImportSource @openrin/jsx */
+import { sanitizeHttpUrl } from "@openrin/blog-core";
 import type { MediaVariantsLookup } from "@openrin/contracts/lite";
 import type { SsrNode } from "@openrin/jsx";
 import {
@@ -6,9 +7,14 @@ import {
   type SsrMediaService,
   type SsrRegistryService,
 } from "@openrin/plugin-kernel/ssr";
+import {
+  registerSettingProvenance,
+  registerTableProvenance,
+} from "@openrin/server/input-provenance";
 import type { RinTheme, ThemeSiteViewModel } from "@openrin/theme-sdk";
 import { Column, Container, Text } from "@openrin/ui/ssr";
 import { registerFriendsPublicI18n } from "./i18n/public.ts";
+import { FRIENDS_SETTING_PROVENANCE_RULES, FRIENDS_TABLE_PROVENANCE } from "./provenance.ts";
 import { fetchFriendsPageFast } from "./server/fast-reader.ts";
 
 registerFriendsPublicI18n();
@@ -19,6 +25,10 @@ export const friendsSsrPlugin = defineSsrPlugin({
   apply(ctx) {
     const ssr = ctx.require("ssr") as SsrRegistryService;
     const ssrMedia = ctx.service("ssrMedia") as SsrMediaService | undefined;
+    ctx.onDispose(registerTableProvenance(FRIENDS_TABLE_PROVENANCE));
+    for (const rule of FRIENDS_SETTING_PROVENANCE_RULES) {
+      ctx.onDispose(registerSettingProvenance(rule));
+    }
     ctx.onDispose(
       ssr.addNavItem(
         (site) => {
@@ -83,11 +93,16 @@ export const friendsSsrPlugin = defineSsrPlugin({
                   <Text as="h1" size="xl" weight="bold">
                     {s.t("nav.friends")}
                   </Text>
-                  {batch.friends.map((f) => (
-                    <a key={f.id} href={f.siteUrl}>
-                      {f.name}
-                    </a>
-                  ))}
+                  {batch.friends.map((f) => {
+                    const safeHref = sanitizeHttpUrl(f.siteUrl);
+                    return safeHref ? (
+                      <a key={f.id} href={safeHref} target="_blank" rel="noopener noreferrer">
+                        {f.name}
+                      </a>
+                    ) : (
+                      <span key={f.id}>{f.name}</span>
+                    );
+                  })}
                   {friendApply as SsrNode}
                 </Column>
               </Container>

@@ -1,10 +1,14 @@
+import { sanitizeHttpUrl } from "@openrin/blog-core";
 import type {
   AdminCommentDTO,
   AdminCommentEntrySummaryDTO,
   CommentDTO,
   CommentStatus,
+  StoredCommentsConfig,
 } from "@openrin/blog-core/contracts";
 import type { TableRow } from "@openrin/db";
+import { resolveCommentAvatar } from "./gravatar.ts";
+import { DEFAULT_COMMENTS_CONFIG } from "./settings.ts";
 
 export interface PublicCommentRow extends TableRow<"comments"> {
   user_display_name: string | null;
@@ -15,6 +19,7 @@ export interface AdminCommentRow {
   id: number;
   entry_id: number;
   entry_slug: string;
+  entry_type?: "post" | "page";
   entry_title: string;
   parent_id: number | null;
   user_id: number | null;
@@ -40,27 +45,18 @@ export interface EntrySummaryRow {
   latest_comment_at: string;
 }
 
-export function sanitizeUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      return parsed.toString();
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
+export const sanitizeUrl = sanitizeHttpUrl;
 
-export function mapPublicCommentRow(r: PublicCommentRow): CommentDTO {
+export function mapPublicCommentRow(
+  r: Omit<PublicCommentRow, "updated_at">,
+  cfg: StoredCommentsConfig = DEFAULT_COMMENTS_CONFIG,
+): CommentDTO {
   return {
     id: r.id,
     entryId: r.entry_id,
     parentId: r.parent_id,
     authorName: r.user_display_name ?? (r.guest_name || "Guest"),
-    authorAvatar: r.user_avatar ?? null,
+    authorAvatar: resolveCommentAvatar(r.user_avatar, r.guest_email, cfg),
     authorWebsite: r.guest_website || null,
     isRegisteredUser: Boolean(r.user_id),
     content: r.content,
@@ -69,21 +65,16 @@ export function mapPublicCommentRow(r: PublicCommentRow): CommentDTO {
   };
 }
 
-export function mapAdminCommentRow(r: AdminCommentRow): AdminCommentDTO {
+export function mapAdminCommentRow(
+  r: AdminCommentRow,
+  cfg: StoredCommentsConfig = DEFAULT_COMMENTS_CONFIG,
+): AdminCommentDTO {
   return {
-    id: r.id,
-    entryId: r.entry_id,
+    ...mapPublicCommentRow(r, cfg),
     entrySlug: r.entry_slug,
     entryTitle: r.entry_title,
-    parentId: r.parent_id,
-    authorName: r.user_display_name ?? (r.guest_name || "Guest"),
-    authorAvatar: r.user_avatar ?? null,
-    authorWebsite: r.guest_website || null,
+    entryType: r.entry_type ?? "post",
     guestEmail: r.guest_email,
-    isRegisteredUser: Boolean(r.user_id),
-    content: r.content,
-    status: r.status,
-    createdAt: r.created_at,
   };
 }
 

@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { formatIsoDateTime, useAdminI18n } from "@openrin/admin-runtime";
+import { useAdminI18n } from "@openrin/admin-runtime";
+import { PluginSlot } from "@openrin/admin-ui";
 import type { AdminCommentDTO, CommentStatus } from "@openrin/blog-core/contracts";
+import { formatDateTimeInTz } from "@openrin/blog-core/format-time";
 import {
   RinBadge,
   RinButton,
@@ -12,9 +14,13 @@ import {
   RinRow,
 } from "@openrin/ui";
 import { Check, FileText } from "lucide-vue-next";
+import { computed } from "vue";
+import { RouterLink } from "vue-router";
+import { resolveBrowserTimeZone } from "./helpers.ts";
 
-defineProps<{
+const props = defineProps<{
   comment: AdminCommentDTO;
+  timezone?: string;
   selectedEntryId: number | null;
   selecting: boolean;
   selected: boolean;
@@ -26,11 +32,12 @@ defineProps<{
 const emit = defineEmits<{
   itemClick: [event: MouseEvent];
   toggleSelect: [checked: boolean, event: MouseEvent];
-  openEntryComments: [entryId: number];
   approve: [];
 }>();
 
 const { t } = useAdminI18n();
+
+const activeTimeZone = computed(() => resolveBrowserTimeZone(props.timezone));
 </script>
 
 <template>
@@ -43,7 +50,7 @@ const { t } = useAdminI18n();
     @click="emit('itemClick', $event)"
   >
     <RinRow :gap="3" align="start" justify="between" wrap>
-      <RinRow :gap="3" align="start" style="flex: 1 1 0%; min-width: 0;">
+      <RinRow :gap="3" align="start" style="flex: 1 1 14rem; min-width: 0;">
         <RinCheckbox
           v-if="selecting"
           class="admin-select-checkbox"
@@ -57,27 +64,42 @@ const { t } = useAdminI18n();
             <span class="rin-text" data-weight="semibold">{{ comment.authorName }}</span>
             <span v-if="comment.guestEmail" class="rin-text" data-tone="muted">({{ comment.guestEmail }})</span>
             <RinBadge
-              :tone="comment.status === 'approved' ? 'success' : comment.status === 'pending' ? 'warning' : 'muted'"
+              v-if="comment.status !== 'approved'"
+              variant="dot"
+              :tone="comment.status === 'pending' ? 'warning' : 'muted'"
             >
               {{ statusLabel(comment.status) }}
             </RinBadge>
-            <button
-              v-if="selectedEntryId === null"
-              type="button"
+            <RouterLink
+              v-if="selectedEntryId === null && comment.entryId"
+              :to="{ path: '/comments', query: { entryId: String(comment.entryId) } }"
               class="admin-comment-entry-link"
               :title="t('adminComments.viewEntryComments')"
-              @click.stop="emit('openEntryComments', comment.entryId)"
+              @click.stop
             >
               <FileText :size="12" />
               <span>{{ t("adminComments.onEntry", { title: comment.entryTitle }) }}</span>
-            </button>
+            </RouterLink>
           </RinRow>
           <p class="rin-text" data-size="sm" style="white-space: pre-wrap; word-break: break-word;">
             {{ comment.content }}
           </p>
-          <span class="rin-text" data-size="xs" data-tone="muted">
-            {{ formatIsoDateTime(comment.createdAt) }}
-          </span>
+          <RinRow :gap="2" align="center" wrap class="rin-text" data-size="xs" data-tone="muted">
+            <span>
+              {{ formatDateTimeInTz(comment.createdAt, activeTimeZone, { seconds: true }) }}
+            </span>
+            <template v-if="comment.meta?.length">
+              <span
+                v-for="(item, idx) in comment.meta"
+                :key="item.key ? `${item.key}-${idx}` : idx"
+                class="admin-comment-meta-item"
+                :title="item.title"
+              >
+                {{ item.label }}
+              </span>
+            </template>
+            <PluginSlot name="comments:item-meta" :slot-props="{ comment }" />
+          </RinRow>
         </RinColumn>
       </RinRow>
 
@@ -113,13 +135,25 @@ const { t } = useAdminI18n();
   color: var(--rin-text-muted);
   font: inherit;
   font-size: inherit;
+  text-decoration: none;
   cursor: pointer;
-  transition: color 0.15s ease;
+  transition: color var(--rin-motion-fast);
 
   &:hover {
     color: var(--rin-accent);
     text-decoration: underline;
     text-underline-offset: 2px;
+  }
+}
+
+.admin-comment-meta-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
+
+  &:not(:last-child)::after {
+    content: "·";
+    margin-left: 0.5rem;
+    opacity: 0.6;
   }
 }
 </style>

@@ -17,7 +17,12 @@ export function ClassicFooter({ site, labels, footerExtra }: Props) {
   const rssHref = buildLocalizedPath("/rss.xml", site.locale, site.defaultLocale);
   const atomHref = buildLocalizedPath("/atom.xml", site.locale, site.defaultLocale);
   const jsonFeedHref = buildLocalizedPath("/feed.json", site.locale, site.defaultLocale);
-  const showAdminLink = site.embeddedAdminEnabled && site.themeSettings.showAdminEntry !== false;
+  const rawVersion = site.appVersion?.trim() ?? "";
+  const versionLabel = rawVersion
+    ? rawVersion.startsWith("v")
+      ? rawVersion
+      : `v${rawVersion}`
+    : "";
 
   return (
     <footer class="classic-footer classic-show">
@@ -30,11 +35,12 @@ export function ClassicFooter({ site, labels, footerExtra }: Props) {
       {footerExtra ? <div class="rin-slot-footer-extra">{footerExtra}</div> : null}
 
       <Row gap={2} align="center" justify="center" wrap>
-        <span data-classic-secret-admin={site.embeddedAdminEnabled ? "/admin/" : undefined}>
+        <span>
           © {currentYear} {site.siteName} · Powered by{" "}
           <a href="https://github.com/openRin/Rin" target="_blank" rel="noopener noreferrer">
             Rin
           </a>
+          {versionLabel ? <span class="classic-footer-version"> {versionLabel}</span> : null}
         </span>
         <span aria-hidden="true">|</span>
         <details class="classic-rss-popover">
@@ -50,12 +56,6 @@ export function ClassicFooter({ site, labels, footerExtra }: Props) {
             </Row>
           </div>
         </details>
-        {showAdminLink ? (
-          <>
-            <span aria-hidden="true">|</span>
-            <a href="/admin/">{site.t("nav.admin")}</a>
-          </>
-        ) : null}
       </Row>
 
       <fieldset class="classic-mode-switch" aria-label={labels.appearanceGroup}>

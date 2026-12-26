@@ -1,17 +1,18 @@
-import { canManageEntry } from "@openrin/blog-core";
+import { canManageEntry, isMissingAllowRawHtmlColumnError } from "@openrin/blog-core";
 import {
   BatchTranslateEntriesSchema,
   BatchTranslateStepSchema,
 } from "@openrin/blog-core/contracts";
 import type { I18nSettings, InferOutput, SupportedLocale } from "@openrin/contracts";
 import { Router } from "@openrin/contracts/router";
-import { DEFAULT_I18N_SETTINGS, hasPermission, SETTING_KEYS } from "@openrin/core";
-import { batchStatements, chunkArray, findOne, type TableRow } from "@openrin/db";
+import { DEFAULT_I18N_SETTINGS, hasPermission, isAdmin, SETTING_KEYS } from "@openrin/core";
+import { batchStatements, chunkArray, findOne } from "@openrin/db";
+import type { MarkdownPluginHooks } from "@openrin/markdown/edge";
 import type { ServerEnv } from "@openrin/server";
 import { resolveTaskQueue, resolveWorkersAi } from "@openrin/server/bindings";
-import { resourceCacheScope, setCacheScope } from "@openrin/server/cache-scope";
 import { AppError, resolveRequestLocaleFromContext, validateJson } from "@openrin/server/errors";
 import type { StoredAiConfig } from "@openrin/server/settings-store";
+import { finishJob } from "@openrin/server/task-manager";
 import {
   type BackgroundTaskPayload,
   enqueueTaskBatch,
@@ -24,16 +25,23 @@ import {
   startBatchTranslateJob,
   translateEntryToLocale,
 } from "../ai/translate-entry.ts";
+import {
+  cancelAuthorizedTranslateBackgroundJob,
+  createBatchTranslateBackgroundJob,
+} from "../ai/translate-job.ts";
 
-export { createStaleRendersRouter, handlePatchTranslationRender } from "./entries-stale-renders.ts";
+import { captureEntryWrites } from "../provenance.ts";
+import { assertCanManageEntries, createStaleRendersRouter } from "./entries-stale-renders.ts";
 
-function assertCanManageEntries(role: Parameters<typeof hasPermission>[0]): void {
-  if (!hasPermission(role, "entries:manage:any") && !hasPermission(role, "entries:manage:own")) {
-    throw new AppError("FORBIDDEN", 403, "entries.insufficientPermission");
-  }
+export { createStaleRendersRouter };
+
+function emptyTranslatePayload(mode: "queue" | "browser" | "async", targetLocales: string[]) {
+  return { ok: true, mode, jobId: "", queuedTasks: 0, entryCount: 0, targetLocales };
 }
 
-export function createTranslateBatchRouter(): Router<ServerEnv> {
+export function createTranslateBatchRouter(
+  getMarkdownHooks?: () => MarkdownPluginHooks | undefined,
+): Router<ServerEnv> {
   const app = new Router<ServerEnv>();
   app.get("/status", async (c) => {
     assertCanManageEntries(c.get("user")!.role);
@@ -47,7 +55,6 @@ export function createTranslateBatchRouter(): Router<ServerEnv> {
     async (c) => {
       const user = c.get("user")!;
       assertCanManageEntries(user.role);
-      setCacheScope(c, "none");
 
       const db = c.get("db");
       const rawDb = c.get("rawDb");
@@ -71,43 +78,51 @@ export function createTranslateBatchRouter(): Router<ServerEnv> {
           .prepare("SELECT key, value_json FROM site_settings WHERE key IN (?, ?)")
           .bind(SETTING_KEYS.AI_CONFIG, SETTING_KEYS.I18N_CONFIG),
       ];
-      const trStmts: D1PreparedStatement[] = [];
-      for (const chunk of idChunks) {
-        const conds = chunk
-          ? [...baseConds, `id IN (${chunk.map(() => "?").join(", ")})`]
-          : baseConds;
-        const args = chunk ? [...baseArgs, ...chunk] : baseArgs;
-        const whereSql = conds.length > 0 ? `WHERE ${conds.join(" AND ")} ` : "";
-        const trWhereSql =
-          conds.length > 0
-            ? `WHERE ${conds
-                .join(" AND ")
-                .replace(/\btype\b/g, "e.type")
-                .replace(/\bauthor_id\b/g, "e.author_id")
-                .replace(/\bid IN\b/g, "e.id IN")} `
-            : "";
-        stmts.push(db.prepare(`SELECT * FROM entries ${whereSql}ORDER BY id ASC`).bind(...args));
-        trStmts.push(
-          db
-            .prepare(
-              `SELECT t.entry_id, t.locale, t.sort_order FROM entry_translations t INNER JOIN entries e ON t.entry_id = e.id ${trWhereSql}ORDER BY t.sort_order ASC, t.id ASC`,
-            )
-            .bind(...args),
-        );
+      const canEditRawHtml = isAdmin(user.role);
+      const runBatchQuery = (excludeRawHtml: boolean) => {
+        const trStmts: D1PreparedStatement[] = [];
+        for (const chunk of idChunks) {
+          const conds = chunk
+            ? [...baseConds, `id IN (${chunk.map(() => "?").join(", ")})`]
+            : baseConds;
+          if (excludeRawHtml) {
+            conds.push("COALESCE(e.allow_raw_html, 0) = 0");
+          }
+          const args = chunk ? [...baseArgs, ...chunk] : baseArgs;
+          const trWhereSql =
+            conds.length > 0
+              ? `WHERE ${conds
+                  .join(" AND ")
+                  .replace(/\btype\b/g, "e.type")
+                  .replace(/\bauthor_id\b/g, "e.author_id")
+                  .replace(/\bid IN\b/g, "e.id IN")} `
+              : "";
+          trStmts.push(
+            db
+              .prepare(
+                `SELECT t.entry_id, t.locale, t.sort_order FROM entry_translations t INNER JOIN entries e ON t.entry_id = e.id ${trWhereSql}ORDER BY t.entry_id ASC, t.sort_order ASC, t.id ASC`,
+              )
+              .bind(...args),
+          );
+        }
+        return batchStatements(db, [...stmts, ...trStmts], 50);
+      };
+      let batchRes: Awaited<ReturnType<typeof runBatchQuery>>;
+      try {
+        batchRes = await runBatchQuery(!canEditRawHtml);
+      } catch (err) {
+        if (canEditRawHtml || !isMissingAllowRawHtmlColumnError(err)) throw err;
+        batchRes = await runBatchQuery(false);
       }
-      const batchRes = await batchStatements(db, [...stmts, ...trStmts], 50);
       const settingsRes = batchRes[0];
       const chunkCount = idChunks.length;
-      const candidateEntries = batchRes
-        .slice(1, 1 + chunkCount)
-        .flatMap((res) => (res?.results ?? []) as TableRow<"entries">[])
-        .sort((a, b) => a.id - b.id);
       const trRows = batchRes
-        .slice(1 + chunkCount, 1 + chunkCount * 2)
+        .slice(1, 1 + chunkCount)
         .flatMap(
           (res) =>
             (res?.results ?? []) as Array<{ entry_id: number; locale: string; sort_order: number }>,
         );
+      const candidateEntryIds = [...new Set(trRows.map((tr) => tr.entry_id))].sort((a, b) => a - b);
 
       const settingsRows = (settingsRes?.results ?? []) as Array<{
         key: string;
@@ -133,15 +148,10 @@ export function createTranslateBatchRouter(): Router<ServerEnv> {
       );
       const targetLocales = [...new Set(input.targetLocales ?? i18n.enabledLocales)];
 
-      if (candidateEntries.length === 0 || targetLocales.length === 0) {
-        return c.json({
-          ok: true,
-          mode: resolveTaskQueue(c.env) ? "queue" : "async",
-          jobId: "",
-          queuedTasks: 0,
-          entryCount: 0,
-          targetLocales,
-        });
+      if (candidateEntryIds.length === 0 || targetLocales.length === 0) {
+        return c.json(
+          emptyTranslatePayload(resolveTaskQueue(c.env) ? "queue" : "async", targetLocales),
+        );
       }
 
       const localesByEntry = new Map<number, SupportedLocale[]>();
@@ -159,8 +169,8 @@ export function createTranslateBatchRouter(): Router<ServerEnv> {
       }> = [];
       const distinctEntryIds = new Set<number>();
 
-      for (const entry of candidateEntries) {
-        const existingLocales = localesByEntry.get(entry.id) ?? [];
+      for (const entryId of candidateEntryIds) {
+        const existingLocales = localesByEntry.get(entryId) ?? [];
         if (existingLocales.length === 0) continue;
         const sourceLocale = existingLocales.includes(i18n.defaultLocale)
           ? i18n.defaultLocale
@@ -170,26 +180,19 @@ export function createTranslateBatchRouter(): Router<ServerEnv> {
           if (targetLocale === sourceLocale) continue;
           if (!input.overwrite && existingLocales.includes(targetLocale)) continue;
           tasks.push({
-            entryId: entry.id,
+            entryId,
             sourceLocale,
             targetLocale,
             overwrite: Boolean(input.overwrite),
           });
-          distinctEntryIds.add(entry.id);
+          distinctEntryIds.add(entryId);
         }
       }
 
       const queueBound = Boolean(resolveTaskQueue(c.env));
       const expectedMode = queueBound ? "queue" : input.clientDriven ? "browser" : "async";
       if (tasks.length === 0) {
-        return c.json({
-          ok: true,
-          mode: expectedMode,
-          jobId: "",
-          queuedTasks: 0,
-          entryCount: 0,
-          targetLocales,
-        });
+        return c.json(emptyTranslatePayload(expectedMode, targetLocales));
       }
 
       const jobId = crypto.randomUUID();
@@ -211,13 +214,31 @@ export function createTranslateBatchRouter(): Router<ServerEnv> {
       }
 
       requireTaskQueue(c.env);
+      const bgJob = await createBatchTranslateBackgroundJob(rawDb, {
+        jobId,
+        userId: user.id,
+        isAny,
+        total: tasks.length,
+        entryCount: distinctEntryIds.size,
+        targetLocales,
+      });
 
       const payloadTasks: BackgroundTaskPayload[] = tasks.map((t) => ({
         type: "ai-translate-entry",
         data: { ...t, jobId },
+        ...(bgJob ? { _job: { id: bgJob.id, generation: bgJob.generation, managed: true } } : {}),
       }));
 
-      await enqueueTaskBatch(c.env, payloadTasks);
+      try {
+        await enqueueTaskBatch(c.env, payloadTasks);
+      } catch (err) {
+        if (bgJob) {
+          await finishJob(rawDb, bgJob.id, "failed", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        throw err;
+      }
       const mode = "queue" as const;
 
       return c.json(
@@ -239,40 +260,50 @@ export function createTranslateBatchRouter(): Router<ServerEnv> {
     validateJson(BatchTranslateStepSchema, "ai.invalidTranslatePayload"),
     async (c) => {
       const user = c.get("user")!;
+      assertCanManageEntries(user.role);
       const isAny = hasPermission(user.role, "entries:manage:any");
-      const isOwn = hasPermission(user.role, "entries:manage:own");
-      if (!isAny && !isOwn) {
-        throw new AppError("FORBIDDEN", 403, "entries.insufficientPermission");
-      }
 
       const input = c.req.valid<InferOutput<typeof BatchTranslateStepSchema>>("json");
       const rawDb = c.get("rawDb");
-      if (!isAny) {
-        const entryRow = await findOne(c.get("db"), "entries", { id: input.entryId });
-        if (!entryRow) {
-          throw new AppError("NOT_FOUND", 404, "entries.notFound");
-        }
-        if (!canManageEntry(user, entryRow.author_id)) {
-          throw new AppError("FORBIDDEN", 403, "entries.notOwner");
-        }
+      const entryRow = await findOne(c.get("db"), "entries", { id: input.entryId });
+      if (!entryRow) {
+        throw new AppError("NOT_FOUND", 404, "entries.notFound");
+      }
+      if (!isAny && !canManageEntry(user, entryRow.author_id)) {
+        throw new AppError("FORBIDDEN", 403, "entries.notOwner");
+      }
+      if (entryRow.allow_raw_html && !isAdmin(user.role)) {
+        throw new AppError("FORBIDDEN", 403, "entries.rawHtmlAdminOnly");
       }
 
       const uiLocale = resolveRequestLocaleFromContext(c);
+      const finishWrites = captureEntryWrites(c.get("writeProvenance"));
       const res = await translateEntryToLocale(rawDb, input.entryId, input.targetLocale, {
         sourceLocale: input.sourceLocale,
         overwrite: Boolean(input.overwrite),
         uiLocale,
         env: c.env,
         jobId: input.jobId,
+        actorRole: user.role,
+        markdownHooks: getMarkdownHooks?.(),
       });
+      const isPublished = entryRow.status === "published";
+      const isListed = isPublished && Boolean(entryRow.listed);
+      const updated = res.ok && !res.skipped;
+      finishWrites(
+        [input.entryId],
+        updated && isPublished ? [input.entryId] : [],
+        updated && isListed ? [input.entryId] : [],
+      );
       const job = await readBatchTranslateJob(rawDb);
-      setCacheScope(c, resourceCacheScope("entry", input.entryId));
       return c.json({ ok: res.ok, skipped: res.skipped, reason: res.reason, job });
     },
   );
 
   app.post("/cancel", async (c) => {
-    assertCanManageEntries(c.get("user")!.role);
+    const user = c.get("user")!;
+    assertCanManageEntries(user.role);
+    const isAny = hasPermission(user.role, "entries:manage:any");
     let jobId: string | undefined;
     try {
       const body = (await c.req.json()) as { jobId?: unknown };
@@ -283,7 +314,13 @@ export function createTranslateBatchRouter(): Router<ServerEnv> {
       // Optional JSON body
     }
     const job = await cancelBatchTranslateJob(c.get("rawDb"), jobId);
-    setCacheScope(c, "none");
+    const targetId = jobId || job?.id;
+    if (targetId) {
+      await cancelAuthorizedTranslateBackgroundJob(c.get("rawDb"), targetId, {
+        id: user.id,
+        isAny,
+      });
+    }
     return c.json({ ok: true, job });
   });
   return app;

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { hasLoggedInCookie, mountEntryAdminActionsIsland } from "../island-admin-actions.ts";
 
 class MiniNode {}
@@ -94,14 +95,30 @@ function installMockDom(options: {
       return null;
     },
   };
-  Object.defineProperty(globalThis, "Node", { value: MiniNode, configurable: true });
-  Object.defineProperty(globalThis, "document", { value: mockDoc, configurable: true });
+  Object.defineProperty(globalThis, "Node", {
+    value: MiniNode,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, "document", {
+    value: mockDoc,
+    configurable: true,
+    writable: true,
+  });
   return { container, mockDoc };
 }
 
 afterEach(() => {
-  Object.defineProperty(globalThis, "Node", { value: origNode, configurable: true });
-  Object.defineProperty(globalThis, "document", { value: origDocument, configurable: true });
+  Object.defineProperty(globalThis, "Node", {
+    value: origNode,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, "document", {
+    value: origDocument,
+    configurable: true,
+    writable: true,
+  });
   globalThis.fetch = origFetch;
 });
 
@@ -200,7 +217,8 @@ describe("entries admin quick actions island (#611)", () => {
 
     // Click to pin -> PATCH { pinned: true }
     await pinBtn.click();
-    expect(requests[1]).toEqual({
+    const patchRequests = requests.filter((r) => r.method === "PATCH");
+    expect(patchRequests[0]).toEqual({
       url: "/api/v1/admin/entries/42",
       method: "PATCH",
       body: JSON.stringify({ pinned: true }),
@@ -213,7 +231,8 @@ describe("entries admin quick actions island (#611)", () => {
     // Click again while server fails -> reverts back to pinned ("1" / 取消置顶)
     shouldFailPatch = true;
     await pinBtn.click();
-    expect(requests[2]).toEqual({
+    const patchRequestsAfter = requests.filter((r) => r.method === "PATCH");
+    expect(patchRequestsAfter[1]).toEqual({
       url: "/api/v1/admin/entries/42",
       method: "PATCH",
       body: JSON.stringify({ pinned: false }),
@@ -222,5 +241,46 @@ describe("entries admin quick actions island (#611)", () => {
     expect(pinBtn.dataset.pinned).toBe("1");
     expect(pinBtn.textContent).toBe("取消置顶");
     expect(pinBtn.disabled).toBe(false);
+  });
+
+  test("syncs live pinned state from admin API when cached/mirrored SSR HTML is stale", async () => {
+    const { container } = installMockDom({
+      cookie: "rin_logged_in=1",
+      entryId: "42",
+      pinned: "0",
+    });
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/me") {
+        return new Response(JSON.stringify({ user: { id: 1, role: "admin", username: "xeu" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/v1/admin/entries/42?includeRenderedHtml=0") {
+        return new Response(JSON.stringify({ id: 42, pinned: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    await mountEntryAdminActionsIsland(undefined, { locale: "zh-CN" });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const pinBtn = container.children[1] as MiniElement;
+    expect(container.dataset.entryPinned).toBe("1");
+    expect(pinBtn.dataset.pinned).toBe("1");
+    expect(pinBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(pinBtn.textContent).toBe("取消置顶");
+  });
+
+  test("styles.less avoids :where() so <button> matches <a> pill styling against reset.less", () => {
+    const less = readFileSync(new URL("../styles.less", import.meta.url), "utf-8");
+    expect(less).toContain(".rin-entry-admin-action {");
+    expect(less).not.toContain(":where(");
   });
 });

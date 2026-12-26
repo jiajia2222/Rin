@@ -3,16 +3,24 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import {
   ASSETS_HASH_KEY,
+  DEPLOY_ASSETS_HASH_HEADER,
+  DEPLOY_FINGERPRINT_HEADER,
+  DEPLOY_NONCE_HEADER,
   DEPLOY_NONCE_KEY,
   MANIFEST_KEY,
   MIRROR_DIRTY_KEY,
 } from "../mirror/types.ts";
+import { readClientManifestAssetHash } from "./client-manifest-hash.ts";
+
+export { readClientManifestAssetHash };
 
 const CF_API_BASE = "https://api.cloudflare.com/client/v4";
 const CLIENT_ASSET_DIRS = ["assets", "fonts"] as const;
 const DEPLOY_NONCE_TTL_MS = 5 * 60_000;
 const RETRYABLE_REFRESH_STATUSES = new Set([404, 502, 503, 504]);
-const DEFAULT_RETRY_DELAYS_MS = [2000, 4000, 6000] as const;
+const DEFAULT_RETRY_DELAYS_MS = [3000, 5000, 8000, 12000] as const;
+const R2_REST_TIMEOUT_MS = 15_000;
+const DEPLOY_REFRESH_TIMEOUT_MS = 30_000;
 
 export interface TriggerDeployRefreshParams {
   clientDistDir: string;
@@ -92,6 +100,7 @@ async function readR2ObjectJson<T>(params: {
     {
       method: "GET",
       headers: { Authorization: `Bearer ${params.apiToken}` },
+      signal: AbortSignal.timeout(R2_REST_TIMEOUT_MS),
     },
   );
   if (res.status === 404) {
@@ -129,6 +138,7 @@ async function putR2ObjectJson(params: {
         "Cache-Control": "no-store",
       },
       body: JSON.stringify(params.data),
+      signal: AbortSignal.timeout(R2_REST_TIMEOUT_MS),
     },
   );
   if (!res.ok) {
@@ -153,6 +163,7 @@ async function deleteR2ObjectBestEffort(params: {
       {
         method: "DELETE",
         headers: { Authorization: `Bearer ${params.apiToken}` },
+        signal: AbortSignal.timeout(R2_REST_TIMEOUT_MS),
       },
     );
     await res.body?.cancel().catch(() => {});
@@ -164,7 +175,10 @@ async function deleteR2ObjectBestEffort(params: {
 export async function triggerDeployMirrorRefreshIfNeeded(
   params: TriggerDeployRefreshParams,
 ): Promise<TriggerDeployRefreshResult> {
-  const nextHash = computeClientAssetsFingerprint(params.clientDistDir);
+  const [nextHash, manifestHash] = await Promise.all([
+    Promise.resolve(computeClientAssetsFingerprint(params.clientDistDir)),
+    readClientManifestAssetHash(params.clientDistDir),
+  ]);
   if (!params.accountId || !params.apiToken) {
     return { action: "skipped-no-credentials", nextHash };
   }
@@ -177,24 +191,26 @@ export async function triggerDeployMirrorRefreshIfNeeded(
   };
 
   const [manifestRes, hashRes] = await Promise.all([
-    readR2ObjectJson<{ keys?: unknown }>({ ...r2Base, key: MANIFEST_KEY }),
-    readR2ObjectJson<{ hash?: unknown }>({ ...r2Base, key: ASSETS_HASH_KEY }),
+    readR2ObjectJson<{ keys?: unknown; assetsHash?: unknown }>({ ...r2Base, key: MANIFEST_KEY }),
+    readR2ObjectJson<{ hash?: unknown; manifestHash?: unknown }>({
+      ...r2Base,
+      key: ASSETS_HASH_KEY,
+    }),
   ]);
 
   const hasCachedPages =
     manifestRes.exists && Array.isArray(manifestRes.data?.keys) && manifestRes.data.keys.length > 0;
   const prevHash = typeof hashRes.data?.hash === "string" ? hashRes.data.hash : null;
+  const prevManifestHash =
+    typeof hashRes.data?.manifestHash === "string" ? hashRes.data.manifestHash : null;
+  const manifestAssetsHash =
+    typeof manifestRes.data?.assetsHash === "string" ? manifestRes.data.assetsHash : null;
 
-  if (!hasCachedPages) {
-    await putR2ObjectJson({
-      ...r2Base,
-      key: ASSETS_HASH_KEY,
-      data: { hash: nextHash, updatedAt: new Date().toISOString() },
-    });
-    return { action: "skipped-uninitialized", nextHash, prevHash };
-  }
-
-  if (prevHash === nextHash) {
+  const manifestAligned =
+    !manifestHash ||
+    ((!manifestAssetsHash || manifestAssetsHash === manifestHash) &&
+      (!prevManifestHash || prevManifestHash === manifestHash));
+  if (hasCachedPages && prevHash === nextHash && manifestAligned) {
     return { action: "skipped-unchanged", nextHash, prevHash };
   }
 
@@ -212,16 +228,32 @@ export async function triggerDeployMirrorRefreshIfNeeded(
       const res = await fetchImpl(`https://${params.primaryDomain}/api/v1/mirror/deploy-refresh`, {
         method: "POST",
         headers: {
-          "X-Rin-Deploy-Nonce": nonce,
+          [DEPLOY_NONCE_HEADER]: nonce,
+          [DEPLOY_FINGERPRINT_HEADER]: nextHash,
+          ...(manifestHash ? { [DEPLOY_ASSETS_HASH_HEADER]: manifestHash } : {}),
+          ...(!hasCachedPages ? { "X-Rin-Mirror-Bootstrap": "1" } : {}),
         },
+        signal: AbortSignal.timeout(DEPLOY_REFRESH_TIMEOUT_MS),
       });
       if (res.ok) {
-        await res.body?.cancel().catch(() => {});
-        await putR2ObjectJson({
-          ...r2Base,
-          key: ASSETS_HASH_KEY,
-          data: { hash: nextHash, updatedAt: new Date().toISOString() },
-        });
+        const body = (await res.json().catch(() => null)) as {
+          queued?: boolean;
+          skipped?: string;
+        } | null;
+        // Only commit ASSETS_HASH_KEY from CI when uninitialized (nothing queued);
+        // full sync commits it in finalizeSmallMirrorPlan once every chunk succeeds.
+        if (!hasCachedPages && body?.queued === false) {
+          await putR2ObjectJson({
+            ...r2Base,
+            key: ASSETS_HASH_KEY,
+            data: {
+              hash: nextHash,
+              ...(manifestHash ? { manifestHash } : {}),
+              updatedAt: new Date().toISOString(),
+            },
+          });
+          return { action: "skipped-uninitialized", nextHash, prevHash };
+        }
         return { action: "refreshed", nextHash, prevHash };
       }
       const detail = (await res.text().catch(() => "")).trim().slice(0, 200);

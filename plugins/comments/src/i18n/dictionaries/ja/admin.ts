@@ -25,6 +25,7 @@ export const commentsAdmin = {
     filterByEntry: "記事で絞り込み",
     allEntries: "すべての記事",
     editEntry: "記事を編集",
+    viewEntry: "記事を表示",
     commentsCount: "{{count}} 件のコメント",
     pendingCount: "{{count}} 件の承認待ち",
     latestCommentAt: "最新コメント {{time}}",
@@ -43,6 +44,15 @@ export const commentsAdmin = {
     commentsNotifyOnApproval: "承認待ちコメントが承認されたときに読者へメール通知する",
     commentsNotifyOnApprovalDesc:
       "管理者が承認待ちコメントを承認した際、投稿者のメールアドレスへ通知を送信します。",
+    commentsCooldownSeconds: "コメントのクールダウン間隔（秒）",
+    commentsCooldownSecondsDesc:
+      "同じ訪問者による連続コメントの最小間隔（0 で無効、デフォルト 20 秒）。管理者は対象外です。",
+    commentsGravatarEnabled: "ゲストコメントに Gravatar アバターを表示",
+    commentsGravatarEnabledDesc:
+      "訪問者のメールアドレスをサーバー側で MD5 ハッシュ化してアバター URL を生成し、元のメールアドレスを公開しません。",
+    commentsGravatarBaseUrl: "Gravatar ミラーベース URL",
+    commentsGravatarBaseUrlDesc:
+      "https:// のみ対応。デフォルトは https://www.gravatar.com/avatar/。https://cravatar.cn/avatar/ や https://weavatar.com/avatar/ などのミラーも指定できます。",
   },
   adminConfirm: {
     deleteCommentTitle: "コメントを削除",

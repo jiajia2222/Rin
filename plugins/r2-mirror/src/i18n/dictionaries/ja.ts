@@ -1,19 +1,26 @@
 export const r2MirrorAdmin = {
   adminSettings: {
-    mirrorBannerTitle: "初回の静的ページキャッシュ生成を推奨",
-    mirrorBannerDesc:
-      "静的ページキャッシュ用バケット（{{name}}）がバインドされていますが、初回キャッシュが未生成です。今すぐ全量生成すると、以降の更新は自動で差分更新されます。",
-    mirrorStaleTitle: "静的ページキャッシュの更新が必要です",
-    mirrorStaleBadge: "更新待ち",
-    mirrorStaleDesc:
-      "テーマ、サイト設定、モジュールなどのサイト全体に関わる変更は保存されましたが、R2 の静的ページキャッシュにはまだ反映されていません。すべての調整を終えてから、一括で更新してください。",
     mirrorRebuildNow: "静的キャッシュを更新",
-    mirrorRebuildRequiredToast:
-      "変更を保存しました。サイト全体の変更は自動再生成されません。調整完了後、右下の案内から「静的キャッシュを更新」をクリックしてください。",
+    mirrorTaskFull: "静的キャッシュを全量更新",
+    mirrorTaskEntryHot: "記事・ホームのキャッシュを即時更新",
+    mirrorTaskEntryTail: "アーカイブ・フィードのキャッシュを更新",
+    mirrorTaskDeps: "影響を受けた静的ページを更新",
+    mirrorTaskPlugin: "プラグインの静的キャッシュを更新",
+    mirrorNoticeInitTitle: "R2 静的キャッシュを初期化中",
+    mirrorNoticeInitDesc:
+      "初回ビルドが完了するまで、R2 Mirror 経由の公開ページが一時的に 404 を返す場合があります。",
+    mirrorNoticeSyncNow: "今すぐ同期",
+    mirrorNoticeScheduledFullTitle: "サイト全体のキャッシュ更新を予約済み",
+    mirrorNoticeScheduledDesc:
+      "最近の変更は待機期間後に自動同期されます。今すぐ反映するには「今すぐ更新」を押してください。",
+    mirrorNoticeRunNow: "今すぐ更新",
+    mirrorNoticeStaleTitle: "静的ページキャッシュの更新が必要",
+    mirrorNoticeStaleDesc:
+      "前回の同期が未完了か、未反映のサイト全体変更があります。整合性を保つため更新を実行してください。",
     mirrorSection: "静的ページキャッシュ",
     r2CacheSection: "キャッシュポリシー",
     r2CacheSectionDesc:
-      "R2 上の静的 HTML ページおよびメディアオブジェクトの Cache-Control ヘッダーを設定します。HTML ページは既定で max-age なし（no-cache）です。保存するとキャッシュが更新待ちになり、「静的キャッシュを更新」で反映されます。",
+      "R2 上の静的 HTML ページおよびメディアオブジェクトの Cache-Control ヘッダーを設定します。HTML ページは既定で max-age なし（no-cache）です。保存するとバックグラウンドで自動的に静的キャッシュの更新が予約されます。",
     r2CacheHtmlTitle: "HTML ページ",
     r2CacheHtmlDesc: "記事、固定ページ、ホーム、アーカイブ、タグ（既定は no-cache）",
     r2CacheFeedsTitle: "フィード & サイトマップ",
@@ -33,9 +40,9 @@ export const r2MirrorAdmin = {
     r2CacheCustomHeader: "カスタム Cache-Control 値",
     r2CachePreview: "適用ヘッダー",
     mirrorSectionDesc:
-      "公開ページを静的 HTML として Cloudflare R2 に事前生成し、静的サイト並みの速度で配信します。記事の投稿・編集・コメントは自動で差分更新され、テーマ変更・サイト設定・モジュール切替・一括インポートなどのサイト全体の変更時はワンクリックで全量再生成できます。",
+      "公開ページを静的 HTML として Cloudflare R2 に事前生成し、静的サイト並みの速度で配信します。記事の投稿・編集では対象ページとホームを即時更新し、アーカイブやフィードはまとめて更新します。テーマやサイト設定の変更時もバックグラウンドで自動更新され、いつでも即時実行できます。",
     mirrorSyncedPages: "{{count}} ページキャッシュ済み",
-    mirrorSyncNow: "静的キャッシュを生成",
+    mirrorLastSynced: "更新: {{time}}",
     mirrorRebuild: "全量再生成",
     mirrorSyncing: "生成中...",
     mirrorSynced: "静的ページキャッシュ更新完了：{{written}} 件書き込み（{{durationMs}} ms）",

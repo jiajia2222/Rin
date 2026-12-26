@@ -1,3 +1,12 @@
+:where(html.theme-classic) {
+  --classic-theme: #fc466b;
+  --classic-theme-rgb: 252 70 107;
+  --classic-theme-hover: #b0314b;
+  --classic-theme-active: #972a40;
+  --rin-accent-text: #c81e51;
+  --rin-accent-solid: #c81e51;
+}
+
 html.theme-classic {
   scroll-behavior: smooth;
   --classic-bg: #f5f5f5;
@@ -8,20 +17,43 @@ html.theme-classic {
   --classic-text: #171717;
   --classic-text-muted: #52525b;
   --classic-border-rgb: 24 24 27;
-  --classic-theme: #fc466b;
-  --classic-theme-rgb: 252 70 107;
-  --classic-theme-hover: #b0314b;
-  --classic-theme-active: #972a40;
+  --classic-glow-alpha: 0.15;
+  --classic-locale-dropdown-bg: rgb(255 255 255 / 0.78);
+  --classic-header-scrolled-bg: rgb(255 255 255 / 0.2);
+  --classic-svg-invert-filter: none;
+  --classic-nav-compact-color: #404040;
+  --rin-ai-summary-bg: linear-gradient(to right, #faf5ff, #eff6ff);
+  --rin-ai-summary-border: #f3e8ff;
+  --rin-ai-summary-icon: #a855f7;
+  --rin-ai-summary-title: #9333ea;
+  --classic-entry-lock-error: var(--rin-danger, #dc2626);
+  --classic-entry-lock-error-ring: rgb(220 38 38 / 0.14);
+  --classic-shadow-sm: 0 1px 2px rgb(0 0 0 / 0.05);
+  --classic-shadow-md: 0 10px 24px rgb(0 0 0 / 0.1);
+  --classic-shadow-elevated: 0 20px 25px -5px rgb(0 0 0 / 0.06), 0 8px 10px -6px rgb(0 0 0 / 0.06);
+  --classic-shadow-pill: 0 2px 6px rgb(0 0 0 / 0.08), 0 1px 2px rgb(0 0 0 / 0.06);
+  --classic-shadow-editorial: 0 24px 60px rgb(15 23 42 / 0.08);
+  --classic-shadow-editorial-hover: 0 28px 70px rgb(15 23 42 / 0.12);
+  --classic-focus-ring: rgb(var(--classic-theme-rgb) / 0.16);
   --header-scroll-offset: 6rem;
+  --classic-sticky-top: 5rem;
+
+  &[data-header-behavior="static"] {
+    --classic-sticky-top: 1.5rem;
+  }
 
   --rin-bg: var(--classic-bg);
   --rin-surface: var(--classic-surface);
   --rin-surface-muted: var(--classic-surface-muted);
+  --rin-code-bg: #ffffff;
+  --rin-code-fg: #24292e;
   --rin-border: rgb(24 24 27 / 0.1);
   --rin-text: var(--classic-text);
   --rin-text-muted: var(--classic-text-muted);
-  --rin-accent: var(--classic-theme);
+  --rin-accent: var(--rin-accent-solid);
   --rin-accent-foreground: #ffffff;
+  --rin-shadow-sm: var(--classic-shadow-sm);
+  --rin-shadow-lg: var(--classic-shadow-md);
   --rin-radius-sm: 0.5rem;
   --rin-radius-md: 0.75rem;
   --rin-radius-lg: 1rem;
@@ -37,15 +69,38 @@ html.theme-classic {
     --classic-text: #fafafa;
     --classic-text-muted: #d4d4d8;
     --classic-border-rgb: 255 255 255;
+    --classic-glow-alpha: 0.2;
+    --classic-locale-dropdown-bg: rgb(24 24 27 / 0.78);
+    --classic-header-scrolled-bg: rgb(255 255 255 / 0.03);
+    --classic-svg-invert-filter: invert(1);
+    --classic-nav-compact-color: #e5e5e5;
+    --rin-ai-summary-bg: linear-gradient(to right, rgb(88 28 135 / 0.2), rgb(30 58 138 / 0.2));
+    --rin-ai-summary-border: rgb(107 33 168 / 0.3);
+    --rin-ai-summary-icon: #c084fc;
+    --rin-ai-summary-title: #c084fc;
+    --classic-entry-lock-error: #f87171;
+    --classic-entry-lock-error-ring: rgb(248 113 113 / 0.22);
+    --classic-shadow-sm: 0 1px 3px rgb(0 0 0 / 0.28);
+    --classic-shadow-md: 0 12px 28px rgb(0 0 0 / 0.42);
+    --classic-shadow-elevated:
+      0 20px 28px -6px rgb(0 0 0 / 0.42), 0 8px 12px -6px rgb(0 0 0 / 0.3);
+    --classic-shadow-pill: 0 2px 6px rgb(0 0 0 / 0.36), 0 1px 2px rgb(0 0 0 / 0.24);
+    --classic-shadow-editorial: 0 24px 60px rgb(0 0 0 / 0.36);
+    --classic-shadow-editorial-hover: 0 28px 70px rgb(0 0 0 / 0.48);
+    --classic-focus-ring: rgb(var(--classic-theme-rgb) / 0.26);
 
     --rin-bg: var(--classic-bg);
     --rin-surface: var(--classic-surface);
     --rin-surface-muted: var(--classic-surface-muted);
+    --rin-code-bg: #24292e;
+    --rin-code-fg: #e1e4e8;
     --rin-border: rgb(255 255 255 / 0.12);
     --rin-text: var(--classic-text);
     --rin-text-muted: var(--classic-text-muted);
-    --rin-accent: var(--classic-theme);
-    --rin-accent-foreground: #ffffff;
+    --rin-accent: var(--rin-accent-solid);
+    --rin-accent-foreground: #171717;
+    --rin-shadow-sm: var(--classic-shadow-sm);
+    --rin-shadow-lg: var(--classic-shadow-md);
     color-scheme: dark;
   }
 
@@ -63,6 +118,28 @@ html.theme-classic {
   }
 }
 
+:where(html.theme-classic.dark),
+:where(html.theme-classic[data-color-mode="dark"]) {
+  --classic-theme: #ff7491;
+  --classic-theme-rgb: 255 116 145;
+  --classic-theme-hover: #ff8aa3;
+  --classic-theme-active: #ffa1b5;
+  --rin-accent-text: #ff8aa3;
+  --rin-accent-solid: #ff7491;
+}
+
+:where(html.theme-classic) :where(:focus-visible) {
+  outline: 2px solid var(--classic-theme);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  html.theme-classic :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 .classic-main {
   flex: 1 1 0%;
   width: 100%;
@@ -72,6 +149,10 @@ html.theme-classic {
   width: 100%;
   margin-inline: auto;
   transition: width 300ms ease;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
 
   @media (min-width: 768px) {
     width: 91.666667%;
@@ -96,9 +177,7 @@ html.theme-classic {
 }
 
 .classic-shadow {
-  box-shadow:
-    0 20px 25px -5px rgb(var(--classic-border-rgb) / 0.06),
-    0 8px 10px -6px rgb(var(--classic-border-rgb) / 0.06);
+  box-shadow: var(--classic-shadow-elevated);
 }
 
 @keyframes rinClassicAnvil {
@@ -135,6 +214,23 @@ html.theme-classic {
   padding: 0.5rem 1rem;
   font-size: 0.875rem;
   box-shadow: var(--rin-shadow-lg);
+
+  &:focus,
+  &:focus-visible {
+    position: fixed;
+    top: 1rem;
+    left: 1rem;
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 0.5rem 1rem;
+    overflow: visible;
+    clip: auto;
+    clip-path: none;
+    white-space: nowrap;
+    outline: 2px solid var(--classic-theme);
+    outline-offset: 2px;
+  }
 }
 
 .classic-header-glow {
@@ -143,12 +239,11 @@ html.theme-classic {
   inset: 0 0 auto 0;
   height: 16rem;
   z-index: -10;
-  background: linear-gradient(to bottom, rgb(var(--classic-theme-rgb) / 0.15), transparent);
-}
-
-html.theme-classic.dark .classic-header-glow,
-html.theme-classic[data-color-mode="dark"] .classic-header-glow {
-  background: linear-gradient(to bottom, rgb(var(--classic-theme-rgb) / 0.2), transparent);
+  background: linear-gradient(
+    to bottom,
+    rgb(var(--classic-theme-rgb) / var(--classic-glow-alpha)),
+    transparent
+  );
 }
 
 .classic-header {
@@ -170,6 +265,14 @@ html.theme-classic[data-color-mode="dark"] .classic-header-glow {
 
     &.is-hidden {
       transform: translateY(-100%);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+
+      &.is-hidden {
+        transform: none;
+      }
     }
   }
 }

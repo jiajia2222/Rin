@@ -1,216 +1,233 @@
 import type { Kernel } from "@openrin/plugin-kernel";
 import type { RinEnv } from "@openrin/server";
 import { resolveMirrorBucket, resolveTaskQueue } from "@openrin/server/bindings";
-import { isStaticSyncDeferred } from "@openrin/server/cache-scope";
-import type { WorkerAfterApiMutationContext } from "@openrin/web-host";
+import { isD1ReadOnlyOrQuotaError } from "@openrin/server/errors";
+import { isPublicFallbackTag } from "@openrin/server/input-provenance";
+import type { WorkerAfterApiMutationContext, WorkerLifecycleHooks } from "@openrin/web-host";
+import { retryMessageWithDelay, StaleWorkerAssetsError } from "../mirror/asset-fingerprint.ts";
+import { markMirrorDirty, readDepsState } from "../mirror/storage.ts";
+import { finishMirrorTaskIfLive } from "../mirror/task-job-sync.ts";
 import {
-  classifyMirrorMutation,
   createInitialMirrorJob,
   dispatchMirrorSyncChunked,
-  markMirrorDirty,
-  parseCacheScopeHeader,
   processMirrorFinalize,
   processMirrorRenderBatch,
 } from "./mirror.ts";
+import {
+  adminSync,
+  canReconcile,
+  dispatchAffectedPathsSync,
+  dispatchQueueProvenance,
+  enqueueMirrorFullDebounced,
+  fullSync,
+  hasMirrorPublisher,
+  mutationTargets,
+  withFullMirrorJob,
+} from "./mirror-dispatch.ts";
 import { type MirrorSyncTaskData, processMirrorSyncMessages } from "./mirror-queue.ts";
 import type { MirrorSyncHandler } from "./types.ts";
 
-export function registerMirrorKernelService(kernel: Kernel): void {
-  const mirrorSync: MirrorSyncHandler = async (origin, env, options) => {
-    const mirror = resolveMirrorBucket(env);
-    if (!mirror) {
-      return {
-        ok: true,
-        scope: "full",
-        written: 0,
-        deleted: 0,
-        purged: 0,
-        durationMs: 0,
-        skipped: true,
-      };
+export { dispatchAffectedPathsSync, enqueueMirrorFullDebounced };
+
+export const runMirrorFullSync: MirrorSyncHandler = async (origin, env, options) => {
+  const empty = { ok: true, scope: "full", written: 0, deleted: 0, purged: 0, durationMs: 0 };
+  if (!resolveMirrorBucket(env)) return { ...empty, skipped: true };
+
+  const start = Date.now();
+  const job = createInitialMirrorJob();
+  const spec = {
+    status: "running",
+    retryPayload: { origin, ...adminSync, ...fullSync },
+    meta: { scope: "full" },
+    supersedeActive: true,
+  } as const;
+  return withFullMirrorJob(env.DB, spec, async (task) => {
+    const hint = { scope: "full", tier: "full" } as const;
+    const result = await dispatchMirrorSyncChunked(env, origin, hint, {
+      trackProgress: options?.background ?? true,
+      startedAt: job.startedAt,
+      taskJobId: task?.id,
+      taskGeneration: task?.generation,
+    });
+    const { written, queued, total, deleted = 0, purged = 0, durationMs } = result;
+    if (result.busy && task) {
+      const queue = resolveTaskQueue(env);
+      if (!queue) throw new Error("TASK_QUEUE required to defer mirror publication");
+      await queue.binding.send(
+        {
+          type: "mirror:sync",
+          data: { origin, ...adminSync, ...fullSync },
+          _job: { id: task.id, generation: task.generation, managed: true },
+        },
+        { delaySeconds: 5 },
+      );
     }
-    const t0 = Date.now();
-    const job = createInitialMirrorJob();
-    const res = await dispatchMirrorSyncChunked(
-      env,
-      origin,
-      { scope: "full" },
-      { trackProgress: Boolean(options?.background ?? true), startedAt: job.startedAt },
-    );
-    if (!res.queued) {
-      return {
-        ok: true,
-        scope: "full",
-        written: res.written,
-        deleted: res.deleted ?? 0,
-        purged: res.purged ?? 0,
-        durationMs: res.durationMs ?? Math.max(0, Date.now() - t0),
-        background: false,
-      };
+    if (queued) {
+      return { ...empty, written, accepted: true, background: true, job: { ...job, total } };
     }
     return {
-      ok: true,
-      scope: "full",
-      written: res.written,
-      deleted: 0,
-      purged: 0,
-      durationMs: 0,
-      accepted: true,
-      background: true,
-      job: {
-        ...job,
-        total: res.total ?? 0,
-      },
+      ...empty,
+      written,
+      deleted,
+      purged,
+      durationMs: durationMs ?? Math.max(0, Date.now() - start),
+      background: false,
     };
-  };
-  kernel.provide("mirrorSync" as never, mirrorSync as never);
+  });
+};
+
+export function registerMirrorKernelService(kernel: Kernel): void {
+  kernel.provide("mirrorSync", runMirrorFullSync);
+}
+
+export async function preservePublishingMutation(env: RinEnv, request: Request, tags: string[]) {
+  const bucket = resolveMirrorBucket(env)?.bucket;
+  if (!env.DB || !bucket) return;
+  const [publishing, index] = await Promise.all([
+    hasMirrorPublisher(env.DB),
+    readDepsState(bucket),
+  ]);
+  const url = new URL(request.url);
+  const origin = env.SITE_ORIGIN?.trim() || url.origin;
+  if (index === "malformed") {
+    await enqueueMirrorFullDebounced(env, origin, "malformed dependency index", {
+      d1Bookmark: "first-primary",
+    });
+    return;
+  }
+  if (!publishing) return;
+  await dispatchAffectedPathsSync(env, origin, [], {
+    method: request.method,
+    pathname: url.pathname,
+    d1Bookmark: "first-primary",
+    targets: tags.filter(isPublicFallbackTag),
+  });
+}
+
+async function dispatchMutation(ctx: WorkerAfterApiMutationContext, bucket: R2Bucket) {
+  const { env, pathname, method, origin, affectedPaths, overflow, structuralTables } = ctx;
+  const { headers } = ctx.response;
+  const d1Bookmark = headers.get("X-D1-Bookmark")?.trim();
+  const options = { pathname, method, d1Bookmark };
+  const global = overflow || ctx.mutatedTags.includes("site:pageSize");
+  const full = global || structuralTables.length > 0;
+  if (!full && headers.get("X-Rin-Task-Defer-Mirror") === "1") return false;
+  if (pathname === "/api/v1/setup") {
+    return enqueueMirrorFullDebounced(env, origin, "setup:initialized", {
+      ...options,
+      immediate: true,
+    });
+  }
+  if (!global && structuralTables.length && (await canReconcile(env, structuralTables))) {
+    return dispatchAffectedPathsSync(env, origin, affectedPaths, {
+      ...options,
+      structuralTables: [...structuralTables],
+      targets: mutationTargets(ctx.mutatedTags),
+    });
+  }
+  if (full) {
+    const reason = overflow
+      ? `${method} ${pathname} (overflow)`
+      : structuralTables.join(",") || "site:pageSize";
+    return enqueueMirrorFullDebounced(env, origin, reason, options);
+  }
+  if (affectedPaths.length)
+    return dispatchAffectedPathsSync(env, origin, affectedPaths, {
+      ...options,
+      targets: mutationTargets(ctx.mutatedTags),
+    });
+  if (!ctx.mutatedTags.some(isPublicFallbackTag)) return false;
+  if ((await readDepsState(bucket)) === "valid") return false;
+  return enqueueMirrorFullDebounced(env, origin, `${method} ${pathname} (unindexed)`, options);
 }
 
 export async function handleMirrorAfterApiMutation(
   ctx: WorkerAfterApiMutationContext,
 ): Promise<Response> {
-  const { env, pathname, method, origin, cacheScopeHeader, parsedBody } = ctx;
-  let res = ctx.response;
-  const mirror = resolveMirrorBucket(env);
-  if (!mirror || isStaticSyncDeferred(res.headers)) {
-    return res;
+  const { response, pathname } = ctx;
+  const mirror = resolveMirrorBucket(ctx.env);
+  if (!mirror || pathname === adminSync.pathname) return response;
+  const queued = await dispatchMutation(ctx, mirror.bucket).catch((err) => {
+    console.warn("[mirror] mutation sync failed:", err);
+    return false;
+  });
+  if (!queued) return response;
+  try {
+    response.headers.set("X-Rin-Task-Queued", "1");
+    return response;
+  } catch {
+    const { body, status, statusText } = response;
+    const headers = new Headers(response.headers);
+    headers.set("X-Rin-Task-Queued", "1");
+    return new Response(body, { status, statusText, headers });
   }
-  const hint =
-    parseCacheScopeHeader(cacheScopeHeader) ?? classifyMirrorMutation(pathname, method, parsedBody);
-  if (
-    hint.scope === "full" &&
-    pathname !== "/api/v1/admin/mirror/sync" &&
-    pathname !== "/api/v1/plugins/demo-mode/seed"
-  ) {
-    await markMirrorDirty(mirror.bucket, `${method} ${pathname}`).catch(() => {});
-    const headers = new Headers(res.headers);
-    headers.set("X-Rin-Mirror-Rebuild-Required", "1");
-    res = new Response(res.body, {
-      status: res.status,
-      statusText: res.statusText,
-      headers,
-    });
-  } else if (hint.scope !== "none") {
-    const d1Bookmark = res.headers.get("X-D1-Bookmark")?.trim() || undefined;
-    const queue = resolveTaskQueue(env);
-    if (queue) {
-      await queue.binding
-        .send({
-          type: "mirror:sync",
-          data: {
-            origin,
-            pathname,
-            method,
-            cacheScopeHeader,
-            parsedBody,
-            ...(hint.entryIds?.length ? { entryIds: hint.entryIds } : {}),
-            d1Bookmark,
-          },
-        })
-        .catch(() => {});
-    }
-  }
-  return res;
 }
+
+type RunDefault = Parameters<NonNullable<WorkerLifecycleHooks["onQueueBatch"]>>[3];
+type MirrorMessage = { type: string; data?: MirrorSyncTaskData };
 
 export async function handleMirrorQueueBatch(
   batch: MessageBatch<unknown>,
   env: RinEnv,
-  runDefault: (
-    messages: Message<unknown>[],
-  ) => Promise<{ invalidated: boolean; cacheEpoch?: number }>,
+  runDefault: RunDefault,
 ): Promise<void> {
-  const mirrorSyncMessages: Array<Message<unknown>> = [];
-  const mirrorBatchMessages: Array<Message<unknown>> = [];
-  const otherMessages: Array<Message<unknown>> = [];
+  const groups = Object.groupBy(batch.messages, ({ body }) => {
+    const type = (body as MirrorMessage | null)?.type;
+    if (type === "mirror:sync") return "sync";
+    if (type === "mirror:render-batch" || type === "mirror:finalize") return "chunks";
+    return "other";
+  });
 
-  for (const msg of batch.messages) {
-    const body = msg.body as { type?: string } | null;
-    if (body?.type === "mirror:sync") mirrorSyncMessages.push(msg);
-    else if (body?.type === "mirror:render-batch" || body?.type === "mirror:finalize") {
-      mirrorBatchMessages.push(msg);
-    } else otherMessages.push(msg);
-  }
-
-  if (otherMessages.length > 0) {
-    const result = await runDefault(otherMessages);
-    if (result.invalidated && env.SITE_ORIGIN && resolveMirrorBucket(env)) {
-      const compiledEntryIds = new Set<number>();
-      let hasMediaUrlRewrite = false;
-      for (const msg of otherMessages) {
-        const body = msg.body as { type?: string; data?: { entryId?: unknown } } | null;
-        if (body?.type === "entries:compile-translation") {
-          const id = Number(body.data?.entryId);
-          if (Number.isInteger(id) && id > 0) compiledEntryIds.add(id);
-        } else if (body?.type === "media:rewrite-urls") {
-          hasMediaUrlRewrite = true;
-        }
-      }
-      const mirror = resolveMirrorBucket(env);
-      const queue = resolveTaskQueue(env);
-      if (hasMediaUrlRewrite && mirror) {
-        await markMirrorDirty(mirror.bucket, "media:rewrite-urls").catch(() => {});
-      }
-      if (queue && compiledEntryIds.size > 0) {
-        for (const entryId of compiledEntryIds) {
-          await queue.binding
-            .send({
-              type: "mirror:sync",
-              data: {
-                origin: env.SITE_ORIGIN,
-                pathname: "/api/v1/admin/entries",
-                method: "PUT",
-                cacheScopeHeader: `entry:${entryId}`,
-              },
-            })
-            .catch(() => {});
-        }
-      }
+  if (groups.other) {
+    const { mutatedTags = [], structuralTables = [] } = await runDefault(groups.other);
+    if (env.SITE_ORIGIN && resolveMirrorBucket(env)) {
+      await dispatchQueueProvenance(env, env.SITE_ORIGIN, mutatedTags, structuralTables).catch(
+        (err) => {
+          if (!isD1ReadOnlyOrQuotaError(err)) throw err;
+          console.error("[queue] Skipping mirror provenance dispatch due to D1 quota limit:", err);
+        },
+      );
     }
   }
-
-  for (const msg of mirrorBatchMessages) {
-    const body = msg.body as { type?: string; data?: MirrorSyncTaskData } | null;
-    const data = body?.data ?? {};
-    const origin = data.origin?.trim() || env.SITE_ORIGIN?.trim() || "";
-    if (!origin || !data.jobId) {
-      msg.ack();
-      continue;
-    }
+  for (const msg of groups.chunks ?? []) {
+    const { type, data } = msg.body as MirrorMessage;
+    const origin = data?.origin?.trim() || env.SITE_ORIGIN?.trim();
     try {
-      if (body?.type === "mirror:render-batch") {
-        await processMirrorRenderBatch(env, {
-          jobId: data.jobId,
-          origin,
-          ...(Array.isArray(data.paths) && typeof data.chunkIndex === "number"
-            ? {
-                chunkIndex: data.chunkIndex,
-                totalChunks: data.totalChunks,
-                paths: data.paths,
-                totalPaths: data.totalPaths,
-                initialOffset: data.initialOffset,
-                startedAt: data.startedAt,
-                r2Cache: data.r2Cache,
-              }
-            : { offset: Number(data.offset ?? 0) }),
-          d1Bookmark: data.d1Bookmark,
-          trackProgress: data.trackProgress,
-        });
-      } else if (body?.type === "mirror:finalize") {
-        await processMirrorFinalize(env, {
-          jobId: data.jobId,
-          origin,
-          trackProgress: data.trackProgress,
-        });
+      if (origin && data?.jobId) {
+        const handleChunk =
+          type === "mirror:render-batch" ? processMirrorRenderBatch : processMirrorFinalize;
+        await handleChunk(env, { ...data, jobId: data.jobId, origin });
       }
       msg.ack();
     } catch (err) {
-      console.error(`[queue] ${body?.type} failed:`, err);
-      msg.retry();
+      if (err instanceof StaleWorkerAssetsError) {
+        console.warn(
+          `[queue] Deferring ${type} on stale Worker isolate (have=${err.actualHash.slice(0, 12)}, want=${err.expectedHash.slice(0, 12)})`,
+        );
+        if (msg.attempts >= 6) {
+          const bucket = resolveMirrorBucket(env)?.bucket;
+          if (bucket) await markMirrorDirty(bucket, "deploy:stale-worker-isolate").catch(() => {});
+          if (data?.taskJobId) {
+            await finishMirrorTaskIfLive(env.DB, data.taskJobId, data.taskGeneration, "failed", {
+              error: err.message,
+            }).catch(() => {});
+          }
+          msg.ack();
+        } else {
+          retryMessageWithDelay(msg, 10);
+        }
+        continue;
+      }
+      console.error(`[queue] ${type} failed:`, err);
+      const quota = isD1ReadOnlyOrQuotaError(err);
+      if (data?.taskJobId && (quota || msg.attempts >= 3)) {
+        await finishMirrorTaskIfLive(env.DB, data.taskJobId, data.taskGeneration, "failed", {
+          error: String(err),
+        }).catch((failure) => console.error("[queue] Failed to close mirror publisher:", failure));
+      }
+      if (quota) msg.ack();
+      else msg.retry();
     }
   }
-
-  if (mirrorSyncMessages.length > 0) {
-    await processMirrorSyncMessages(mirrorSyncMessages, env);
-  }
+  if (groups.sync) await processMirrorSyncMessages(groups.sync, env);
 }

@@ -11,6 +11,16 @@ export const ANALYTICS_MIGRATIONS: readonly PluginMigration[] = [
   updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL
 );`,
   },
+  {
+    name: "0002_analytics_perf_indexes.sql",
+    ownedTables: ["entry_stats"],
+    sql: `CREATE INDEX IF NOT EXISTS entry_stats_pv_idx ON entry_stats (pv DESC);`,
+  },
+  {
+    name: "0003_drop_entry_stats_pv_idx.sql",
+    ownedTables: ["entry_stats"],
+    sql: `DROP INDEX IF EXISTS entry_stats_pv_idx;`,
+  },
 ];
 
 export default ANALYTICS_MIGRATIONS;

@@ -4,6 +4,12 @@ import * as v from "@openrin/contracts/validate";
 export const COMMENT_STATUSES = ["pending", "approved", "rejected"] as const;
 export type CommentStatus = (typeof COMMENT_STATUSES)[number];
 
+export interface CommentMetaItem {
+  label: string;
+  title?: string;
+  key?: string;
+}
+
 export interface CommentDTO {
   id: number;
   entryId: number;
@@ -15,11 +21,14 @@ export interface CommentDTO {
   content: string;
   status: CommentStatus;
   createdAt: string;
+  meta?: CommentMetaItem[];
+  pluginMeta?: Record<string, unknown>;
 }
 
 export interface AdminCommentDTO extends CommentDTO {
   entrySlug: string;
   entryTitle: string;
+  entryType?: "post" | "page";
   guestEmail: string;
 }
 
@@ -89,6 +98,7 @@ export interface MomentDTO {
   contentMd: string;
   renderedHtml: string;
   media: string[];
+  mediaBlurhashes?: Record<string, string>;
   translations?: MomentTranslationsMap;
   createdAt: string;
   updatedAt: string;
@@ -140,14 +150,29 @@ export interface FriendDTO {
   createdAt: string;
 }
 
+function isHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 const FriendAvatarUrlSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(512));
+const FriendHttpUrlSchema = v.pipe(
+  v.string(),
+  v.trim(),
+  v.url(),
+  v.check(isHttpUrl, "Only http:// and https:// URLs are allowed"),
+);
 
 export const ApplyFriendSchema = v.object({
   name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
   description: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(240)), ""),
   avatarUrl: FriendAvatarUrlSchema,
-  siteUrl: v.pipe(v.string(), v.trim(), v.url()),
-  rssUrl: v.optional(v.nullable(v.pipe(v.string(), v.trim(), v.url())), null),
+  siteUrl: FriendHttpUrlSchema,
+  rssUrl: v.optional(v.nullable(FriendHttpUrlSchema), null),
   turnstileToken: v.optional(v.pipe(v.string(), v.trim()), ""),
 });
 
@@ -155,7 +180,7 @@ export const AdminFriendSchema = v.object({
   name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
   description: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(240)), ""),
   avatarUrl: FriendAvatarUrlSchema,
-  siteUrl: v.pipe(v.string(), v.trim(), v.url()),
+  siteUrl: FriendHttpUrlSchema,
   rssUrl: v.optional(v.nullable(v.string()), null),
   status: v.optional(v.picklist(FRIEND_STATUSES), "approved"),
   sortOrder: v.optional(v.pipe(v.number(), v.integer()), 0),
@@ -165,7 +190,7 @@ export const UpdateFriendSchema = v.object({
   name: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80))),
   description: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(240))),
   avatarUrl: v.optional(FriendAvatarUrlSchema),
-  siteUrl: v.optional(v.pipe(v.string(), v.trim(), v.url())),
+  siteUrl: v.optional(FriendHttpUrlSchema),
   rssUrl: v.optional(v.nullable(v.string())),
   status: v.optional(v.picklist(FRIEND_STATUSES)),
   sortOrder: v.optional(v.pipe(v.number(), v.integer())),
@@ -174,6 +199,7 @@ export const UpdateFriendSchema = v.object({
 export interface SearchHitDTO {
   entryId: number;
   slug: string;
+  path?: string;
   type: "post" | "page";
   locale: SupportedLocale;
   title: string;
@@ -198,11 +224,12 @@ export const RecordVisitSchema = v.pipe(
   v.object({
     entryId: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
     path: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256))),
+    referer: v.optional(v.pipe(v.string(), v.maxLength(512))),
   }),
   v.check((val) => val.entryId !== undefined || Boolean(val.path), "entryId or path is required"),
 );
 
-export const ANALYTICS_GROUP_BY = ["metric", "page", "region", "ip"] as const;
+export const ANALYTICS_GROUP_BY = ["metric", "page", "referer", "region", "ip"] as const;
 export type AnalyticsGroupBy = (typeof ANALYTICS_GROUP_BY)[number];
 
 export const ANALYTICS_GRANULARITIES = ["auto", "5m", "1h", "6h", "1d"] as const;
@@ -216,11 +243,37 @@ const EpochSecondsQuerySchema = v.pipe(
   v.minValue(0),
 );
 
+const PositiveIntQuerySchema = v.pipe(
+  v.union([v.number(), v.string()]),
+  v.transform((val) => Number(val)),
+  v.number(),
+  v.integer(),
+  v.minValue(1),
+  v.maxValue(Number.MAX_SAFE_INTEGER),
+);
+
 export const AnalyticsTimeseriesQuerySchema = v.object({
   startAt: EpochSecondsQuerySchema,
   endAt: EpochSecondsQuerySchema,
   granularity: v.optional(v.picklist(ANALYTICS_GRANULARITIES), "auto"),
   groupBy: v.optional(v.picklist(ANALYTICS_GROUP_BY), "metric"),
+});
+
+export const AnalyticsRecentEventsQuerySchema = v.object({
+  limit: v.optional(
+    v.pipe(
+      v.union([v.number(), v.string()]),
+      v.transform((val) => Number(val)),
+      v.number(),
+      v.integer(),
+      v.minValue(1),
+      v.maxValue(100),
+    ),
+    50,
+  ),
+  beforeId: v.optional(PositiveIntQuerySchema),
+  metric: v.optional(v.picklist(["all", "visit", "comment"]), "all"),
+  search: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(128)), ""),
 });
 
 export * from "./modules-extra.ts";

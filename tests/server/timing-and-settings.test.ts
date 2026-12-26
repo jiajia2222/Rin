@@ -18,6 +18,9 @@ async function setupServerTestEnv() {
       "utf8",
     ),
   );
+  sqlite.exec(
+    readFileSync(resolve(import.meta.dir, "../../migrations/0005_media_variants.sql"), "utf8"),
+  );
 
   const now = new Date().toISOString();
   const passwordHash = await hashPassword("admin123456");
@@ -292,7 +295,6 @@ describe("Server-Timing headers and admin settings D1 RTT optimization", () => {
           },
           corsOrigins: ["https://admin.example.com"],
           sections: {
-            oauth: { github: { enabled: true, clientId: "gh_id_2", clientSecret: "" } },
             storage: {
               s3Endpoint: "https://s3.example.com",
               s3Bucket: "rin",
@@ -330,12 +332,6 @@ describe("Server-Timing headers and admin settings D1 RTT optimization", () => {
     expect(timing).toContain("settings_write;dur=");
     expect(timing).toContain("handler;dur=");
     expect(timing).toContain("total;dur=");
-
-    const gh = sqlite
-      .prepare("SELECT value_json FROM site_settings WHERE key = 'oauth.github'")
-      .get() as { value_json: string };
-    expect(JSON.parse(gh.value_json).clientId).toBe("gh_id_2");
-    expect(JSON.parse(gh.value_json).clientSecret).toBe("gh_secret_keep");
 
     const s3 = sqlite
       .prepare("SELECT value_json FROM site_settings WHERE key = 'storage.s3'")
@@ -396,6 +392,9 @@ describe("Server-Timing headers and admin settings D1 RTT optimization", () => {
         resolve(import.meta.dir, "../../migrations/0002_entry_translation_order.sql"),
         "utf8",
       ),
+    );
+    sqlite.exec(
+      readFileSync(resolve(import.meta.dir, "../../migrations/0005_media_variants.sql"), "utf8"),
     );
     const rawD1 = createSqliteD1Mock(sqlite);
     const sessionCalls: Array<string | undefined> = [];

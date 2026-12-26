@@ -1,7 +1,11 @@
+import { formatDateInTz } from "@openrin/blog-core/format-time";
+import { resolveEffectiveTimeZone } from "@openrin/contracts/lite";
 import { buildLocalizedPath } from "@openrin/i18n/routing";
 import { cx } from "@openrin/jsx";
 import { RinImage, type ThemeSiteViewModel } from "@openrin/theme-sdk";
-import { Column, Row, Text } from "@openrin/ui/ssr";
+import { Column, Icon, Row, Text } from "@openrin/ui/ssr";
+import { Folder, Lock } from "lucide";
+import { getClassicLabels } from "../labels.ts";
 import type { EntrySummaryDTO } from "../types.ts";
 
 const MAX_CARD_TAGS = 4;
@@ -37,12 +41,22 @@ interface Props {
 }
 
 export function FeedCard({ entry, site, variant }: Props) {
-  const href = buildLocalizedPath(`/post/${entry.slug}`, site.locale, site.defaultLocale);
-  const publishedDate = (entry.publishedAt ?? entry.updatedAt).slice(0, 10);
-  const updatedDate = entry.updatedAt.slice(0, 10);
+  const labels = getClassicLabels(site.locale);
+  const href = buildLocalizedPath(
+    entry.path ?? `/post/${entry.slug}`,
+    site.locale,
+    site.defaultLocale,
+  );
+  const timezone = resolveEffectiveTimeZone(
+    (site as { timezone?: string }).timezone,
+    site.defaultLocale ?? site.locale,
+  );
+  const publishedDate = formatDateInTz(entry.publishedAt ?? entry.updatedAt, timezone);
+  const updatedDate = formatDateInTz(entry.updatedAt, timezone);
   const isEditorial = variant === "editorial";
   const showCover = site.themeSettings.showCoverInList !== false;
   const hasCover = showCover && Boolean(entry.coverImage);
+  const coverBlurhash = site.blurhashEnabled === false ? undefined : entry.coverBlurhash;
   const isLongSummary =
     !hasCover && Boolean(entry.summary) && isLongCoverlessSummary(entry.summary);
   const visibleTags = entry.tags.slice(0, MAX_CARD_TAGS);
@@ -50,16 +64,18 @@ export function FeedCard({ entry, site, variant }: Props) {
   return (
     <article class={cx("classic-card", isEditorial && "is-editorial", !hasCover && "is-coverless")}>
       {hasCover && entry.coverImage ? (
-        <a href={href} class="classic-card-cover-wrap" tabindex={-1}>
+        <div class="classic-card-cover-wrap" aria-hidden="true">
           <div class="classic-card-cover">
             <RinImage
               src={entry.coverImage}
-              alt={entry.title}
+              alt=""
               size="md"
               sizes="(max-width: 768px) 100vw, 420px"
+              blurhash={coverBlurhash}
+              blurhashMode={coverBlurhash ? "cover" : undefined}
             />
           </div>
-        </a>
+        </div>
       ) : null}
 
       <Column gap={2} class={cx("classic-card-body", isEditorial && "is-editorial")}>
@@ -83,6 +99,12 @@ export function FeedCard({ entry, site, variant }: Props) {
               {site.t("entry.pinned")}
             </Text>
           ) : null}
+          {entry.isProtected ? (
+            <span class="classic-card-protected">
+              <Icon icon={Lock} size={12} />
+              <span>{labels.protectedBadge}</span>
+            </span>
+          ) : null}
         </Row>
 
         {entry.summary ? (
@@ -91,8 +113,21 @@ export function FeedCard({ entry, site, variant }: Props) {
           </p>
         ) : null}
 
-        {visibleTags.length > 0 ? (
+        {entry.category || visibleTags.length > 0 ? (
           <Row gap={2} align="center" class="classic-card-tags">
+            {entry.category ? (
+              <a
+                href={buildLocalizedPath(
+                  `/categories/${entry.category.slug}`,
+                  site.locale,
+                  site.defaultLocale,
+                )}
+                class="classic-category-badge"
+              >
+                <Icon icon={Folder} size={12} />
+                <span>{entry.category.name}</span>
+              </a>
+            ) : null}
             {visibleTags.map((tag) => (
               <a
                 href={buildLocalizedPath(`/tags/${tag.slug}`, site.locale, site.defaultLocale)}

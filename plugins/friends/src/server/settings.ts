@@ -1,5 +1,4 @@
 import { BLOG_SETTING_KEYS } from "@openrin/blog-core/contracts";
-import { renderMarkdownEdgeFallback } from "@openrin/markdown/edge";
 import type { AdminSettingsSection } from "@openrin/plugin-kernel/server";
 import { AppError } from "@openrin/server/errors";
 import { safeJsonParse } from "@openrin/server/utils";
@@ -8,22 +7,25 @@ export interface StoredFriendsConfig {
   autoAccept: boolean;
 }
 
-export interface StoredFriendsNotice {
+interface StoredFriendsNotice {
   noticeMd: string;
   noticeHtml: string;
 }
 
-export const DEFAULT_FRIENDS_CONFIG: StoredFriendsConfig = {
+const DEFAULT_FRIENDS_CONFIG: StoredFriendsConfig = {
   autoAccept: false,
 };
 
-export const DEFAULT_FRIENDS_NOTICE: StoredFriendsNotice = {
+const DEFAULT_FRIENDS_NOTICE: StoredFriendsNotice = {
   noticeMd: "",
   noticeHtml: "",
 };
 
 export const friendsSettingsSection: AdminSettingsSection = {
   id: "friends",
+  resolveCacheScope(changedInput) {
+    return Object.hasOwn(changedInput, "noticeMd") ? "friends" : "none";
+  },
   read({ byKey }) {
     const cfg = safeJsonParse<StoredFriendsConfig>(
       byKey.get(BLOG_SETTING_KEYS.FRIENDS_CONFIG),
@@ -51,9 +53,11 @@ export const friendsSettingsSection: AdminSettingsSection = {
         throw new AppError("VALIDATION_ERROR", 400, "settings.invalidPayload");
       }
       const noticeMd = input.noticeMd;
-      const noticeHtml = noticeMd.trim()
-        ? (await renderMarkdownEdgeFallback(noticeMd)).renderedHtml
-        : "";
+      let noticeHtml = "";
+      if (noticeMd.trim()) {
+        const { renderMarkdownEdgeFallback } = await import("@openrin/markdown/edge");
+        noticeHtml = (await renderMarkdownEdgeFallback(noticeMd)).renderedHtml;
+      }
       updates.push({
         key: BLOG_SETTING_KEYS.FRIENDS_NOTICE,
         value: { noticeMd, noticeHtml },

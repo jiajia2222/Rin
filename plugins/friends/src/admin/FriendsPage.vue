@@ -1,17 +1,28 @@
 <script setup lang="ts">
-import { AdminBatchBar, AdminBatchControls, AdminListState } from "@openrin/admin-ui";
+import { useTopbarPublicLink } from "@openrin/admin-runtime";
+import {
+  AdminBatchBar,
+  AdminBatchControls,
+  AdminListState,
+  AdminPagination,
+} from "@openrin/admin-ui";
 import { RinButton, RinColumn, RinRow } from "@openrin/ui";
-import { Activity, Check, Download, FileText, Plus, Trash2, X } from "lucide-vue-next";
-import FriendEditorDialog from "./FriendEditorDialog.vue";
+import { Activity, Check, Download, FileText, ImageDown, Plus, Trash2, X } from "lucide-vue-next";
+import { defineAsyncComponent } from "vue";
 import FriendListItem from "./FriendListItem.vue";
-import FriendsNoticeDialog from "./FriendsNoticeDialog.vue";
-import { useFriendsPage } from "./use-friends-page.ts";
+import { ADMIN_FRIENDS_PAGE_SIZE, useFriendsPage } from "./use-friends-page.ts";
+
+const FriendsNoticeDialog = defineAsyncComponent(() => import("./FriendsNoticeDialog.vue"));
+const FriendEditorDialog = defineAsyncComponent(() => import("./FriendEditorDialog.vue"));
+const FriendMoveDialog = defineAsyncComponent(() => import("./FriendMoveDialog.vue"));
 
 const {
   t,
   highlightedId,
   checking,
   localizingAvatars,
+  compressingAvatars,
+  compressProgress,
   savingFriend,
   dialogOpen,
   editingFriendId,
@@ -19,13 +30,20 @@ const {
   noticeDialogOpen,
   noticeMd,
   savingNotice,
+  moveDialogOpen,
+  movingFriend,
+  movingFriendPosition,
+  submitMoveFriend,
+  page,
   items,
+  pagedItems,
   loading,
   hasLoaded,
   batch,
   canBatchApprove,
   canBatchReject,
   canBatchLocalize,
+  goToPage,
   openCreateDialog,
   openEditDialog,
   saveFriend,
@@ -36,6 +54,7 @@ const {
   getFriendMenuItems,
   checkAllHealth,
   localizeAvatars,
+  recompressAvatars,
   reordering,
   draggingId,
   dragOverId,
@@ -45,6 +64,13 @@ const {
   onDrop,
   onDragEnd,
 } = useFriendsPage();
+
+useTopbarPublicLink(() => ({
+  href: "/friends",
+  label: t("adminFriends.visitPage"),
+  title: t("adminFriends.visitPage"),
+  icon: "external-link",
+}));
 </script>
 
 <template>
@@ -53,7 +79,7 @@ const {
       <RinRow :gap="2" align="center" wrap>
         <AdminBatchControls
           :selecting="batch.selecting.value"
-          :total="items.length"
+          :total="pagedItems.length"
           :selected-count="batch.selectedCount.value"
           :all-selected="batch.allSelected.value"
           :some-selected="batch.someSelected.value"
@@ -68,6 +94,21 @@ const {
           <FileText :size="14" />
           <span>{{ t("adminFriends.noticeButton") }}</span>
         </RinButton>
+        <RinButton
+          variant="secondary"
+          size="sm"
+          :disabled="compressingAvatars || checking || items.length === 0"
+          @click="recompressAvatars()"
+        >
+          <ImageDown :size="14" />
+          <span>{{
+            compressingAvatars
+              ? compressProgress && compressProgress.total > 0
+                ? t("adminFriends.compressingProgress", compressProgress)
+                : t("adminFriends.compressingAvatars")
+              : t("adminFriends.compressAvatars")
+          }}</span>
+        </RinButton>
         <RinButton variant="secondary" size="sm" :disabled="checking" @click="checkAllHealth">
           <Activity :size="14" />
           <span>{{ checking ? t("adminFriends.checking") : t("adminFriends.checkHealth") }}</span>
@@ -80,6 +121,7 @@ const {
     </RinRow>
 
     <FriendsNoticeDialog
+      v-if="noticeDialogOpen"
       v-model:open="noticeDialogOpen"
       v-model="noticeMd"
       :saving="savingNotice"
@@ -87,11 +129,22 @@ const {
     />
 
     <FriendEditorDialog
+      v-if="dialogOpen"
       v-model:open="dialogOpen"
       :editing-friend-id="editingFriendId"
       :saving="savingFriend"
       :form="form"
       @submit="saveFriend"
+    />
+
+    <FriendMoveDialog
+      v-if="moveDialogOpen"
+      v-model:open="moveDialogOpen"
+      :friend-name="movingFriend?.name ?? ''"
+      :current-position="movingFriendPosition"
+      :total="items.length"
+      :saving="reordering"
+      @submit="submitMoveFriend"
     />
 
     <AdminListState
@@ -105,10 +158,10 @@ const {
       :empty-title="t('adminFriends.empty')"
     >
       <FriendListItem
-        v-for="f in items"
+        v-for="f in pagedItems"
         :key="f.id"
         :friend="f"
-        :total="items.length"
+        :can-drag="pagedItems.length > 1"
         :highlighted="highlightedId === f.id"
         :selecting="batch.selecting.value"
         :selected="batch.isSelected(f.id)"
@@ -123,11 +176,19 @@ const {
         @edit="openEditDialog(f)"
         @drag-start="onDragStart(f.id, $event)"
         @drag-over="onDragOver(f.id, $event)"
-        @drag-leave="onDragLeave(f.id)"
+        @drag-leave="onDragLeave(f.id, $event)"
         @drop="onDrop(f.id, $event)"
         @drag-end="onDragEnd"
       />
     </AdminListState>
+
+    <AdminPagination
+      :page="page"
+      :page-size="ADMIN_FRIENDS_PAGE_SIZE"
+      :total="items.length"
+      :loading="loading"
+      @change="goToPage"
+    />
 
     <AdminBatchBar
       :open="batch.hasSelection.value"

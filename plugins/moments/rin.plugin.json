@@ -3,7 +3,7 @@
   "id": "moments",
   "kind": "plugin",
   "name": "Moments",
-  "version": "1.0.2-dev",
+  "version": "1.2.13-dev",
   "author": "Rin",
   "description": "Lightweight short-form status stream and microblog",
   "i18n": {
@@ -21,14 +21,21 @@
     }
   },
   "defaultEnabled": true,
+  "affectsPublicSite": true,
+  "usesProseEnhancer": true,
   "server": "./src/server.ts",
   "ssr": "./src/ssr.tsx",
   "admin": "./src/admin.ts",
   "migrations": "./src/migrations.ts",
   "serverCapabilities": {
-    "routes": ["/v1/moments"],
+    "routes": ["/v1/moments", "/v1/admin/moments"],
     "publicReadRoutes": ["/v1/moments"],
-    "events": ["sitemap:urls"],
+    "events": [
+      "sitemap:urls",
+      "media:collect-live-refs",
+      "media:rewrite-urls",
+      "admin:cache-notices"
+    ],
     "services": ["queue", "mcp"]
   }
 }

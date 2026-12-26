@@ -1,3 +1,4 @@
+import { registerBlogPermissions } from "@openrin/blog-core/rbac";
 import { defineServerPlugin } from "@openrin/plugin-kernel/server";
 import { registerMcpToolList } from "@openrin/server/mcp-helpers";
 import { registerAnalyticsServerErrors } from "./i18n/server-errors.ts";
@@ -6,6 +7,7 @@ import { ANALYTICS_MCP_TOOLS } from "./server/mcp-tools.ts";
 
 import type { AnalyticsVisitSink } from "./server/routes-public.ts";
 
+registerBlogPermissions();
 registerAnalyticsServerErrors();
 
 export { ANALYTICS_MIGRATIONS };
@@ -17,15 +19,9 @@ export default defineServerPlugin({
   defaultEnabled: true,
   ownedTables: ["entry_stats"],
   migrations: ANALYTICS_MIGRATIONS,
-  inject: { required: ["router"], optional: ["mcp"] },
+  inject: { required: ["router"], optional: ["mcp", "cache"] },
   apply(ctx) {
     const router = ctx.require("router");
-
-    ctx.provide("analytics", {
-      async recordVisit() {
-        // Public analytics route handles batched PV/UV and Analytics Engine writes.
-      },
-    });
 
     ctx.onDispose(
       router.lazy("/v1/analytics", () =>
@@ -45,5 +41,18 @@ export default defineServerPlugin({
     );
 
     registerMcpToolList(ctx, ANALYTICS_MCP_TOOLS);
+
+    ctx.inject(["cache"], (cacheCtx) => {
+      const cache = cacheCtx.require("cache");
+      if (cache.registerTableProvenance) {
+        cacheCtx.onDispose(
+          cache.registerTableProvenance({
+            table: "entry_stats",
+            ignore: true,
+            privateFallback: true,
+          }),
+        );
+      }
+    });
   },
 });

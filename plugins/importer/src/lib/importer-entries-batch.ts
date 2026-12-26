@@ -2,13 +2,13 @@ import { prepareSyncEntryFtsStatements, prepareSyncTagsStatements } from "@openr
 import type { EntryStatus, EntryType, ImportResultDTO } from "@openrin/blog-core/contracts";
 import type { SupportedLocale } from "@openrin/contracts";
 import { prepareCacheEpochBumpStatement } from "@openrin/core";
-import { findOne, insertRow, prepInsert, type RinDatabase, type TableRow } from "@openrin/db";
-import { extractPlainText } from "@openrin/markdown/edge";
+import { batchStatements, prepInsert, type RinDatabase, type TableRow } from "@openrin/db";
+import { extractPlainText } from "@openrin/markdown/text";
 import type { ServerEnv } from "@openrin/server";
-import { enqueueTask, enqueueTaskBatch, requireTaskQueue } from "@openrin/server/task-queue";
+import { enqueueTaskBatch, requireTaskQueue } from "@openrin/server/task-queue";
 
 const CHUNK_SIZE = 50;
-const DEFAULT_FEATURES_JSON = JSON.stringify({
+export const DEFAULT_FEATURES_JSON = JSON.stringify({
   hasCode: false,
   hasMath: false,
   hasMermaid: false,
@@ -30,6 +30,97 @@ export interface PreparedImportEntry {
   tags: string[];
 }
 
+export interface ImportedTranslationRecord {
+  locale: string;
+  title: string;
+  summary: string;
+  aiSummary?: string | null;
+  contentMd: string;
+  renderedHtml: string;
+  tocJson?: string;
+  featuresJson?: string;
+  renderVersion?: number;
+  renderMode?: string;
+  plainText: string;
+  sortOrder?: number;
+}
+
+function isMissingFtsError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /(?:no such table:\s*(?:main\.)?entries_fts|no such module:\s*fts5)/i.test(msg);
+}
+
+export function buildImportedEntryFtsStatements(params: {
+  d1: D1Database;
+  entryId: number;
+  status: EntryStatus;
+  translations: ImportedTranslationRecord[];
+}): D1PreparedStatement[] {
+  const { d1, entryId, status, translations } = params;
+  if (status !== "published") return [];
+  return prepareSyncEntryFtsStatements(
+    d1,
+    entryId,
+    status,
+    translations.map((tr) => ({
+      locale: tr.locale,
+      title: tr.title,
+      summary: tr.summary,
+      plainText: tr.plainText,
+    })),
+    { skipDelete: true },
+  );
+}
+
+export async function runGuardedFtsStatements(
+  db: RinDatabase,
+  stmts: D1PreparedStatement[],
+): Promise<void> {
+  if (stmts.length === 0) return;
+  try {
+    await batchStatements(db, stmts, 50);
+  } catch (err) {
+    if (!isMissingFtsError(err)) {
+      throw err;
+    }
+  }
+}
+
+export function buildImportedEntryChildStatements(params: {
+  db: RinDatabase;
+  d1: D1Database;
+  entryId: number;
+  status: EntryStatus;
+  translations: ImportedTranslationRecord[];
+  tags: string[];
+  nowIso: string;
+}): D1PreparedStatement[] {
+  const { db, entryId, translations, tags, nowIso } = params;
+  const stmts: D1PreparedStatement[] = [];
+  for (const tr of translations) {
+    stmts.push(
+      prepInsert(db, "entry_translations", {
+        entry_id: entryId,
+        locale: tr.locale,
+        title: tr.title,
+        summary: tr.summary,
+        ai_summary: tr.aiSummary ?? null,
+        content_md: tr.contentMd,
+        rendered_html: tr.renderedHtml,
+        toc_json: tr.tocJson ?? "[]",
+        features_json: tr.featuresJson ?? DEFAULT_FEATURES_JSON,
+        render_version: tr.renderVersion ?? 0,
+        render_mode: tr.renderMode ?? "edge-fallback",
+        plain_text: "",
+        ...(tr.sortOrder !== undefined ? { sort_order: tr.sortOrder } : {}),
+        updated_at: nowIso,
+      }),
+    );
+  }
+  stmts.push(...prepareSyncTagsStatements(db, entryId, tags, { replace: false, nowIso }));
+  return stmts;
+}
+
 export async function insertImportedEntry(params: {
   db: RinDatabase;
   d1: D1Database;
@@ -47,72 +138,24 @@ export async function insertImportedEntry(params: {
   coverImage: string | null;
   tags: string[];
 }): Promise<"imported" | "skipped"> {
-  const existing = await findOne(params.db, "entries", { slug: params.slug });
-  if (existing) {
-    return "skipped";
-  }
-
-  requireTaskQueue(params.env);
-  const nowIso = new Date().toISOString();
-  const plainText = extractPlainText(params.rawHtml || params.contentMd);
-
-  const entryRow = await insertRow(params.db, "entries", {
-    slug: params.slug,
-    type: params.type,
-    status: params.status,
-    author_id: params.authorId,
-    cover_image: params.coverImage,
-    pinned: 0,
-    listed: 1,
-    published_at:
-      params.status === "published" ? (params.publishedAt ?? nowIso) : params.publishedAt,
-    created_at: params.publishedAt ?? nowIso,
-    updated_at: nowIso,
+  const stats: ImportResultDTO = {
+    importedEntries: 0,
+    importedMoments: 0,
+    importedFriends: 0,
+    importedComments: 0,
+    skipped: 0,
+    errors: [],
+  };
+  await batchInsertPreparedEntries({
+    db: params.db,
+    d1: params.d1,
+    env: params.env,
+    authorId: params.authorId,
+    items: [{ ...params, label: params.slug }],
+    stats,
+    existingSlugs: new Set(),
   });
-
-  await params.db.batch([
-    prepInsert(params.db, "entry_translations", {
-      entry_id: entryRow.id,
-      locale: params.locale,
-      title: params.title,
-      summary: params.summary || plainText.slice(0, 160),
-      ai_summary: null,
-      content_md: params.contentMd,
-      rendered_html: params.rawHtml ?? "",
-      toc_json: "[]",
-      features_json: DEFAULT_FEATURES_JSON,
-      render_version: 0,
-      render_mode: "edge-fallback",
-      plain_text: "",
-      updated_at: nowIso,
-    }),
-    ...prepareSyncTagsStatements(params.db, entryRow.id, params.tags, { replace: false, nowIso }),
-    ...prepareSyncEntryFtsStatements(
-      params.d1,
-      entryRow.id,
-      params.status,
-      [
-        {
-          locale: params.locale,
-          title: params.title,
-          summary: params.summary,
-          plainText,
-        },
-      ],
-      { skipDelete: true },
-    ),
-  ]);
-
-  await enqueueTask(params.env, {
-    type: "entries:compile-translation",
-    data: {
-      entryId: entryRow.id,
-      locale: params.locale,
-      ...(params.rawHtml ? { useStoredHtml: true } : {}),
-    },
-  });
-
-  return "imported";
+  return stats.importedEntries > 0 ? "imported" : "skipped";
 }
 
 export async function batchInsertPreparedEntries(params: {
@@ -123,8 +166,9 @@ export async function batchInsertPreparedEntries(params: {
   items: PreparedImportEntry[];
   stats: ImportResultDTO;
   existingSlugs: Set<string>;
+  onPublicChange?: () => void;
 }): Promise<void> {
-  const { db, d1, env, authorId, items, stats, existingSlugs } = params;
+  const { db, d1, env, authorId, items, stats, existingSlugs, onPublicChange } = params;
   const toInsert: PreparedImportEntry[] = [];
 
   for (const item of items) {
@@ -141,6 +185,7 @@ export async function batchInsertPreparedEntries(params: {
   requireTaskQueue(env);
   const nowIso = new Date().toISOString();
   const compileTasks: Array<{ type: string; data: Record<string, unknown> }> = [];
+  let importedPublishedEntries = 0;
 
   for (let start = 0; start < toInsert.length; start += CHUNK_SIZE) {
     const chunkItems = toInsert.slice(start, start + CHUNK_SIZE);
@@ -170,44 +215,43 @@ export async function batchInsertPreparedEntries(params: {
     );
 
     const childStmts: D1PreparedStatement[] = [];
+    const ftsStmts: D1PreparedStatement[] = [];
     for (let j = 0; j < chunkItems.length; j += 1) {
       const item = chunkItems[j]!;
       const inserted = entryResults[j]?.results?.[0] as TableRow<"entries"> | undefined;
       if (!inserted) continue;
       const plainText = extractPlainText(item.rawHtml || item.contentMd);
-
-      childStmts.push(
-        prepInsert(db, "entry_translations", {
-          entry_id: inserted.id,
+      const translations: ImportedTranslationRecord[] = [
+        {
           locale: item.locale,
           title: item.title,
           summary: item.summary || plainText.slice(0, 160),
-          ai_summary: null,
-          content_md: item.contentMd,
-          rendered_html: item.rawHtml ?? "",
-          toc_json: "[]",
-          features_json: DEFAULT_FEATURES_JSON,
-          render_version: 0,
-          render_mode: "edge-fallback",
-          plain_text: "",
-          updated_at: nowIso,
-        }),
-        ...prepareSyncTagsStatements(db, inserted.id, item.tags, { replace: false, nowIso }),
-        ...prepareSyncEntryFtsStatements(
+          contentMd: item.contentMd,
+          renderedHtml: item.rawHtml ?? "",
+          plainText,
+        },
+      ];
+      childStmts.push(
+        ...buildImportedEntryChildStatements({
+          db,
           d1,
-          inserted.id,
-          item.status,
-          [
-            {
-              locale: item.locale,
-              title: item.title,
-              summary: item.summary,
-              plainText,
-            },
-          ],
-          { skipDelete: true },
-        ),
+          entryId: inserted.id,
+          status: item.status,
+          tags: item.tags,
+          nowIso,
+          translations,
+        }),
       );
+      if (item.status === "published") {
+        ftsStmts.push(
+          ...buildImportedEntryFtsStatements({
+            d1,
+            entryId: inserted.id,
+            status: item.status,
+            translations,
+          }),
+        );
+      }
       compileTasks.push({
         type: "entries:compile-translation",
         data: {
@@ -217,13 +261,20 @@ export async function batchInsertPreparedEntries(params: {
         },
       });
       stats.importedEntries += 1;
+      if (item.status === "published") {
+        importedPublishedEntries += 1;
+      }
     }
 
-    if (isLastChunk && stats.importedEntries > 0) {
+    if (isLastChunk && importedPublishedEntries > 0) {
       childStmts.push(prepareCacheEpochBumpStatement(db, nowIso));
+      onPublicChange?.();
     }
     if (childStmts.length > 0) {
-      await db.batch(childStmts);
+      await batchStatements(db, childStmts, 50);
+    }
+    if (ftsStmts.length > 0) {
+      await runGuardedFtsStatements(db, ftsStmts);
     }
   }
 

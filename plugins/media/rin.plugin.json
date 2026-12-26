@@ -3,7 +3,7 @@
   "id": "media",
   "kind": "plugin",
   "name": "Media Library",
-  "version": "1.0.2-dev",
+  "version": "1.2.13-dev",
   "author": "Rin",
   "description": "Media asset uploads, variants, and storage management",
   "i18n": {
@@ -21,6 +21,7 @@
     }
   },
   "defaultEnabled": true,
+  "affectsPublicSite": true,
   "server": "./src/server.ts",
   "ssr": "./src/ssr.tsx",
   "admin": "./src/admin.ts",
@@ -28,14 +29,15 @@
   "serverCapabilities": {
     "routes": ["/v1/admin/media"],
     "events": [
+      "entry:write-batch",
       "entry:after-batch",
       "public:entries-contributors",
       "public:entry-contributors",
       "admin:settings-sections",
+      "settings:updated",
       "media:sync-references",
       "media:store-image",
-      "media:extract-keys",
-      "media:start-url-rewrite"
+      "media:extract-keys"
     ],
     "services": ["queue", "mcp"],
     "bindings": ["r2", "images"]

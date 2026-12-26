@@ -1,27 +1,12 @@
 import type { BatchTranslateJobStatus, BatchTranslateMode } from "@openrin/blog-core/contracts";
 import { BLOG_SETTING_KEYS } from "@openrin/blog-core/contracts";
-import { readSetting, SETTING_KEYS } from "@openrin/core";
-import type { RinEnv } from "@openrin/server";
-import { resolveWorkersAi } from "@openrin/server/bindings";
-import type { StoredAiConfig } from "@openrin/server/settings-store";
+import { isMissingTableError, readSetting } from "@openrin/core";
+import { cancelBackgroundJob, createBackgroundJob, getJobById } from "@openrin/server/task-manager";
 
-export async function isAiConfigured(db: D1Database, env?: RinEnv): Promise<boolean> {
-  if (env && resolveWorkersAi(env)) {
-    return true;
-  }
-  const aiConfig = await readSetting<StoredAiConfig>(db, SETTING_KEYS.AI_CONFIG, {
-    apiUrl: "",
-    model: "",
-    prompt: "",
-    apiKey: "",
-  });
-  return Boolean(aiConfig.apiKey?.trim() && aiConfig.apiUrl?.trim());
-}
+const ACTIVE_TRANSLATE_JOB_STALE_MS_QUEUE = 10 * 60 * 1000;
+const ACTIVE_TRANSLATE_JOB_STALE_MS_ASYNC = 90 * 1000;
 
-export const ACTIVE_TRANSLATE_JOB_STALE_MS_QUEUE = 10 * 60 * 1000;
-export const ACTIVE_TRANSLATE_JOB_STALE_MS_ASYNC = 90 * 1000;
-
-export function isBatchTranslateJobActive(
+function isBatchTranslateJobActive(
   job: BatchTranslateJobStatus | null,
   nowMs = Date.now(),
 ): boolean {
@@ -114,6 +99,20 @@ export async function startBatchTranslateJob(
   return job;
 }
 
+export async function isBatchTranslateJobRunning(db: D1Database, jobId: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1")
+    .bind(BLOG_SETTING_KEYS.AI_TRANSLATE_JOB)
+    .first<{ value_json?: string }>();
+  if (!row?.value_json) return false;
+  try {
+    const job = JSON.parse(row.value_json) as BatchTranslateJobStatus;
+    return job.id === jobId && job.status === "running";
+  } catch {
+    return false;
+  }
+}
+
 export function prepareRecordBatchOutcomeStatement(
   db: D1Database,
   jobId: string,
@@ -143,7 +142,7 @@ export function prepareRecordBatchOutcomeStatement(
     `'$.status', ${statusExpr}, ` +
     `'$.finishedAt', ${finishedAtExpr}` +
     "), updated_at = ? " +
-    "WHERE key = ? AND json_valid(value_json) = 1 AND json_extract(value_json, '$.id') = ?";
+    "WHERE key = ? AND json_valid(value_json) = 1 AND json_extract(value_json, '$.id') = ? AND json_extract(value_json, '$.status') = 'running'";
 
   const bindings: unknown[] = [nowIso];
   if (errorMessage !== undefined) {
@@ -160,4 +159,54 @@ export async function recordBatchTranslateOutcome(
   errorMessage?: string,
 ): Promise<void> {
   await prepareRecordBatchOutcomeStatement(db, jobId, outcome, errorMessage).run();
+}
+
+export async function createBatchTranslateBackgroundJob(
+  db: D1Database,
+  opts: {
+    jobId: string;
+    userId: number;
+    isAny: boolean;
+    total: number;
+    entryCount: number;
+    targetLocales: readonly string[];
+  },
+): Promise<{ id: string; generation: number } | null> {
+  try {
+    return await createBackgroundJob(db, {
+      id: opts.jobId,
+      type: "ai-translate-entry",
+      pluginId: "entries",
+      title: "adminEntries.taskAiTranslate",
+      permission: "entries:manage:own",
+      createdBy: opts.userId,
+      dedupeKey: opts.isAny ? "entries:ai-translate" : `entries:ai-translate:${opts.userId}`,
+      total: opts.total,
+      status: "running",
+      meta: { entryCount: opts.entryCount, targetLocales: opts.targetLocales },
+      supersedeActive: true,
+    });
+  } catch (err) {
+    if (!isMissingTableError(err)) {
+      console.warn("[entries] Failed to create ai-translate background job:", err);
+    }
+    return null;
+  }
+}
+
+export async function cancelAuthorizedTranslateBackgroundJob(
+  db: D1Database,
+  targetId: string,
+  actor: { id: number; isAny: boolean },
+): Promise<void> {
+  try {
+    const existing = await getJobById(db, targetId);
+    if (existing?.type !== "ai-translate-entry") return;
+    if (!actor.isAny && existing.createdBy !== actor.id) return;
+    await cancelBackgroundJob(db, targetId);
+  } catch (err) {
+    if (!isMissingTableError(err)) {
+      console.warn("[entries] Failed to cancel ai-translate background job:", err);
+    }
+  }
 }

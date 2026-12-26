@@ -1,16 +1,17 @@
+import { isMissingTableError } from "@openrin/core";
 import type { RinEnv } from "@openrin/server";
 import { resolveTaskQueue } from "@openrin/server/bindings";
 import { AppError } from "@openrin/server/errors";
 import { normalizeHttpUrl } from "@openrin/server/storage";
+import { createBackgroundJob, finishJob } from "@openrin/server/task-manager";
 import { enqueueTask } from "@openrin/server/task-queue";
 import { safeJsonParse } from "@openrin/server/utils";
 import { normalizeRewriteHosts } from "./media-url-rewrite-utils.ts";
 
 export const MEDIA_URL_REWRITE_TASK = "media:rewrite-urls";
-const JOB_SETTINGS_KEY = "media.url_rewrite_job";
+export const JOB_SETTINGS_KEY = "media.url_rewrite_job";
 
-export type MediaUrlRewriteStage =
-  "assets" | "variants" | "light" | "moments" | "comments" | "entries";
+export type MediaUrlRewriteStage = string;
 
 export interface MediaUrlRewriteJobState {
   status: "idle" | "running" | "completed" | "failed";
@@ -26,6 +27,7 @@ export interface MediaUrlRewriteJobState {
 export interface MediaUrlRewriteTaskData {
   stage?: MediaUrlRewriteStage;
   offset?: number;
+  afterId?: number;
   targetHost?: string;
   oldHosts?: string[];
   siteOrigin?: string;
@@ -44,18 +46,22 @@ const DEFAULT_JOB_STATE: MediaUrlRewriteJobState = {
   error: null,
 };
 
-export async function readMediaUrlRewriteJob(db: D1Database): Promise<MediaUrlRewriteJobState> {
-  const row = await db
-    .prepare("SELECT value_json FROM site_settings WHERE key = ?")
-    .bind(JOB_SETTINGS_KEY)
-    .first<{ value_json: string }>();
-  if (!row) return { ...DEFAULT_JOB_STATE };
-  const parsed = safeJsonParse<Partial<MediaUrlRewriteJobState>>(row.value_json, {});
+export function parseMediaUrlRewriteJobJson(rawJson?: string | null): MediaUrlRewriteJobState {
+  if (!rawJson) return { ...DEFAULT_JOB_STATE };
+  const parsed = safeJsonParse<Partial<MediaUrlRewriteJobState>>(rawJson, {});
   return {
     ...DEFAULT_JOB_STATE,
     ...parsed,
     updatedCount: Number.isFinite(Number(parsed.updatedCount)) ? Number(parsed.updatedCount) : 0,
   };
+}
+
+export async function readMediaUrlRewriteJob(db: D1Database): Promise<MediaUrlRewriteJobState> {
+  const row = await db
+    .prepare("SELECT value_json FROM site_settings WHERE key = ?")
+    .bind(JOB_SETTINGS_KEY)
+    .first<{ value_json: string }>();
+  return parseMediaUrlRewriteJobJson(row?.value_json);
 }
 
 export function isMediaUrlRewriteJobActive(job: MediaUrlRewriteJobState): boolean {
@@ -117,19 +123,48 @@ export async function startMediaUrlRewriteJob(
     error: null,
   };
   await writeJobState(db, job);
+  let bgJob: { id: string; generation: number } | null = null;
+  try {
+    bgJob = await createBackgroundJob(db, {
+      type: MEDIA_URL_REWRITE_TASK,
+      pluginId: "media",
+      title: "adminMedia.taskRewriteUrls",
+      permission: "site:manage",
+      dedupeKey: "media:rewrite-urls",
+      total: 1,
+      status: "running",
+      phase: "assets",
+      meta: { targetHost },
+      supersedeActive: true,
+    });
+  } catch (err) {
+    if (!isMissingTableError(err)) {
+      console.warn("[media-url-rewrite] Failed to create background job:", err);
+    }
+  }
 
-  await enqueueTask(env, {
-    type: MEDIA_URL_REWRITE_TASK,
-    data: {
-      stage: "assets",
-      offset: 0,
-      targetHost,
-      oldHosts,
-      siteOrigin,
-      updatedCount: 0,
-      startedAt: nowIso,
-    } satisfies MediaUrlRewriteTaskData,
-  });
+  try {
+    await enqueueTask(env, {
+      type: MEDIA_URL_REWRITE_TASK,
+      data: {
+        stage: "assets",
+        offset: 0,
+        targetHost,
+        oldHosts,
+        siteOrigin,
+        updatedCount: 0,
+        startedAt: nowIso,
+      } satisfies MediaUrlRewriteTaskData,
+      ...(bgJob ? { _job: { id: bgJob.id, generation: bgJob.generation, managed: true } } : {}),
+    });
+  } catch (err) {
+    if (bgJob) {
+      await finishJob(db, bgJob.id, "failed", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    throw err;
+  }
 
   return { queued: true, job };
 }
