@@ -1,13 +1,63 @@
 import "@openrin/plugin-kernel";
 import type { RinD1Database, SupportedLocale } from "@openrin/contracts";
+import type { CommentDTO } from "./contracts/modules.ts";
+import type { MediaCollectLiveRefsPayload, MediaRewriteUrlsPayload } from "./events-media.ts";
+import type { EventRequestContext } from "./request-context.ts";
+
+export {
+  appendCommentMeta,
+  appendCommentMetaExtras,
+  COMMENT_META_EXTRAS_KEY,
+  resolveCommentMetaItems,
+  sanitizeCommentMetaItems,
+} from "./comment-meta.ts";
+export * from "./events-media.ts";
+export type { EventRequestCfProperties, EventRequestContext } from "./request-context.ts";
+
+export interface EntryTranslationSnapshot {
+  readonly locale: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly contentMd: string;
+}
+
+export interface EntryBeforeUpdateHookPayload {
+  readonly db: RinD1Database;
+  readonly env?: Record<string, unknown>;
+  readonly entryId: number;
+  readonly actorId: number;
+  readonly nowIso?: string;
+  readonly statements?: unknown[];
+  readonly previousTranslations: readonly EntryTranslationSnapshot[];
+  readonly nextTranslations: readonly EntryTranslationSnapshot[];
+}
 
 export interface EntryWriteBatchHookPayload {
   readonly db?: RinD1Database;
   readonly entryId: number;
+  readonly entrySlug?: string;
   readonly isNew: boolean;
+  readonly previousCategoryId?: number | null;
   readonly body: Record<string, unknown>;
+  readonly pluginMeta?: Readonly<Record<string, unknown>>;
   readonly nowIso: string;
   readonly statements: unknown[];
+}
+
+export interface CommentsHydrateBatchPlanHookPayload {
+  readonly db: RinD1Database;
+  readonly scope: "public" | "admin";
+  readonly entryId?: number;
+  /** Subscribers building `IN (...)` queries should chunk IDs at <= 80 for D1 parameter limits. */
+  readonly commentIds: readonly number[];
+  readonly statements: unknown[];
+  readonly applyResults: Array<
+    (
+      results: ReadonlyArray<{ results?: unknown[] }>,
+      offset: number,
+      comments: Array<Record<string, unknown>>,
+    ) => number
+  >;
 }
 
 export interface AnalyticsOverviewBatchHookPayload {
@@ -46,6 +96,30 @@ export interface SitemapUrlItem {
   readonly priority?: number;
 }
 
+export interface SitemapBatchPlanHookPayload {
+  readonly db: RinD1Database;
+  readonly statements: unknown[];
+  readonly applyResults: Array<
+    (
+      results: ReadonlyArray<{ results?: unknown[] }>,
+      offset: number,
+      urls: SitemapUrlItem[],
+    ) => number
+  >;
+}
+
+export interface EntryPlainTextRow {
+  readonly translationId: number;
+  readonly entryId: number;
+  readonly locale: string;
+  readonly plainText: string;
+}
+
+export interface EntryPlainTextUpdatedPayload {
+  readonly db: RinD1Database;
+  readonly rows: readonly EntryPlainTextRow[];
+}
+
 export interface FeedEntryItem {
   readonly id: number;
   readonly slug: string;
@@ -68,17 +142,17 @@ declare module "@openrin/plugin-kernel" {
       slug: string;
       type: string;
       status: string;
+      readonly pluginMeta?: Readonly<Record<string, unknown>>;
     }) => void | Promise<void>;
-    "entry:before-update": (payload: {
-      entryId: number;
-      body: Record<string, unknown>;
-    }) => void | Promise<void>;
+    "entry:before-update": (payload: EntryBeforeUpdateHookPayload) => void | Promise<void>;
     "entry:after-update": (payload: {
       readonly db?: RinD1Database;
       entryId: number;
       slug: string;
       type: string;
       status: string;
+      skipFtsSync?: boolean;
+      readonly pluginMeta?: Readonly<Record<string, unknown>>;
     }) => void | Promise<void>;
     "entry:after-publish": (payload: {
       readonly db?: RinD1Database;
@@ -100,15 +174,20 @@ declare module "@openrin/plugin-kernel" {
       readonly entryIds: readonly number[];
       readonly action: string;
     }) => void | Promise<void>;
+    "entry:plain-text-updated": (payload: EntryPlainTextUpdatedPayload) => void | Promise<void>;
     "analytics:overview-batch": (
       payload: AnalyticsOverviewBatchHookPayload,
     ) => void | Promise<void>;
     "entries:filter": (payload: EntriesFilterHookPayload) => void | Promise<void>;
+    "comments:hydrate-batch-plan": (
+      payload: CommentsHydrateBatchPlanHookPayload,
+    ) => void | Promise<void>;
     "comment:before-create": (payload: {
       entryId: number;
       content: string;
       guestName: string;
       guestEmail: string;
+      readonly request?: EventRequestContext;
     }) =>
       | { reject?: boolean; reason?: string }
       | undefined
@@ -123,12 +202,29 @@ declare module "@openrin/plugin-kernel" {
       pagePath?: string;
       ip?: string;
       region?: string;
+      referer?: string;
+      siteOrigin?: string;
+      readonly request?: EventRequestContext;
+      readonly comment?: CommentDTO;
+      readonly source?: "public" | "admin";
     }) => void | Promise<void>;
     "comment:after-moderate": (payload: {
+      readonly db?: RinD1Database;
       commentId: number;
+      readonly entryId?: number;
       status: string;
     }) => void | Promise<void>;
-    "comment:after-delete": (payload: { commentId: number }) => void | Promise<void>;
+    "comment:after-delete": (payload: {
+      readonly db?: RinD1Database;
+      commentId: number;
+      readonly entryId?: number;
+    }) => void | Promise<void>;
+    "comment:after-batch": (payload: {
+      readonly db: RinD1Database;
+      readonly env?: Record<string, unknown>;
+      readonly commentIds: readonly number[];
+      readonly action: string;
+    }) => void | Promise<void>;
     "moment:after-create": (payload: { momentId: number }) => void | Promise<void>;
     "moment:after-delete": (payload: { momentId: number }) => void | Promise<void>;
     "friend:before-apply": (payload: {
@@ -153,10 +249,13 @@ declare module "@openrin/plugin-kernel" {
       url: string;
     }) => void | Promise<void>;
     "media:after-delete": (payload: { assetId: number; key: string }) => void | Promise<void>;
+    "media:collect-live-refs": (payload: MediaCollectLiveRefsPayload) => void | Promise<void>;
+    "media:rewrite-urls": (payload: MediaRewriteUrlsPayload) => void | Promise<void>;
     "feed:entries": (
       items: FeedEntryItem[],
       meta: { locale: SupportedLocale },
     ) => FeedEntryItem[] | Promise<FeedEntryItem[]>;
+    "sitemap:batch-plan": (payload: SitemapBatchPlanHookPayload) => void | Promise<void>;
     "sitemap:urls": (urls: SitemapUrlItem[]) => SitemapUrlItem[] | Promise<SitemapUrlItem[]>;
     "public:entries-contributors": (contributors: unknown[]) => unknown[] | Promise<unknown[]>;
     "public:entry-contributors": (contributors: unknown[]) => unknown[] | Promise<unknown[]>;

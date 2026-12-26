@@ -1,18 +1,23 @@
 import { canManageEntry } from "@openrin/blog-core";
-import type { AdminEntryDetailDTO, AdminEntryListItemDTO } from "@openrin/blog-core/contracts";
+import type {
+  AdminEntryDetailDTO,
+  AdminEntryListItemDTO,
+  AdminEntrySort,
+} from "@openrin/blog-core/contracts";
 import type { EntryFeatures, RinD1Database, SupportedLocale, TocItem } from "@openrin/contracts";
 import type { Router } from "@openrin/contracts/router";
 import { hasPermission } from "@openrin/core";
-import { batchStatements, chunkArray, type TableRow } from "@openrin/db";
+import { batchStatements, type TableRow } from "@openrin/db";
 import type { ServerEnv } from "@openrin/server";
 import { AppError } from "@openrin/server/errors";
 import { parseIdParam, parseOptionalPagination, safeJsonParse } from "@openrin/server/utils";
-
-type HydrateApplier = (
-  results: ReadonlyArray<{ results?: unknown[] }>,
-  offset: number,
-  entries: Array<Record<string, unknown>>,
-) => number;
+import {
+  applyHydrateAppliers,
+  ENTRY_TRANSLATION_SUMMARY_COLS,
+  type HydrateApplier,
+  mapEntryBaseFields,
+  runWithPinnedAtFallback,
+} from "./entries-shared.ts";
 
 type TranslationSummaryRow = {
   entry_id: number;
@@ -21,6 +26,33 @@ type TranslationSummaryRow = {
   render_version: number;
   render_mode: string;
 };
+
+type EntryWithAuthor = TableRow<"entries"> & {
+  author_name: string | null;
+  _translations_json?: string;
+};
+
+const DEFAULT_FEATURES: EntryFeatures = {
+  hasCode: false,
+  hasMath: false,
+  hasMermaid: false,
+  hasImages: false,
+};
+
+function parseAdminEntrySort(raw: string | undefined): AdminEntrySort {
+  if (raw === "created" || raw === "published") return raw;
+  return "updated";
+}
+
+function orderByPinned(includePinnedAt: boolean, sort: AdminEntrySort = "updated"): string {
+  const prefix = includePinnedAt
+    ? "ORDER BY e.pinned DESC, e.pinned_at DESC, "
+    : "ORDER BY e.pinned DESC, ";
+  if (sort === "created") return `${prefix}e.created_at DESC, e.id DESC`;
+  if (sort === "published")
+    return `${prefix}COALESCE(e.published_at, e.created_at) DESC, e.id DESC`;
+  return `${prefix}e.updated_at DESC, e.id DESC`;
+}
 
 function mapTranslations(trRows: readonly TranslationSummaryRow[]) {
   const trMap = new Map<number, AdminEntryListItemDTO["translations"]>();
@@ -38,59 +70,41 @@ function mapTranslations(trRows: readonly TranslationSummaryRow[]) {
 }
 
 function buildItems(
-  rows: ReadonlyArray<TableRow<"entries"> & { author_name: string | null }>,
+  rows: readonly EntryWithAuthor[],
   trMap?: Map<number, AdminEntryListItemDTO["translations"]>,
 ): AdminEntryListItemDTO[] {
   return rows.map((row) => ({
-    id: row.id,
-    slug: row.slug,
-    type: row.type as AdminEntryListItemDTO["type"],
-    status: row.status as AdminEntryListItemDTO["status"],
-    pinned: Boolean(row.pinned),
-    listed: Boolean(row.listed),
-    coverImage: row.cover_image,
-    publishedAt: row.published_at,
-    updatedAt: row.updated_at,
-    authorId: row.author_id,
+    ...mapEntryBaseFields(row),
     authorName: row.author_name ?? "Unknown",
     translations: trMap?.get(row.id) ?? [],
-    tagSlugs: [],
   }));
 }
 
 export function registerEntryListRoutes(app: Router<ServerEnv>): void {
   app.get("/", async (c) => {
     const user = c.get("user")!;
-    if (
-      !hasPermission(user.role, "entries:manage:any") &&
-      !hasPermission(user.role, "entries:manage:own")
-    ) {
+    const canManageAny = hasPermission(user.role, "entries:manage:any");
+    if (!canManageAny && !hasPermission(user.role, "entries:manage:own")) {
       throw new AppError("FORBIDDEN", 403, "entries.insufficientListPermission");
     }
 
     const db = c.get("db");
     const typeFilter = c.req.query("type");
     const statusFilter = c.req.query("status");
-    const validType = typeFilter === "post" || typeFilter === "page" ? typeFilter : undefined;
-    const validStatus =
-      statusFilter === "draft" || statusFilter === "published" || statusFilter === "archived"
-        ? statusFilter
-        : undefined;
-    const authorIdFilter = !hasPermission(user.role, "entries:manage:any") ? user.id : undefined;
-
+    const sort = parseAdminEntrySort(c.req.query("sort"));
     const conditions: string[] = [];
     const args: unknown[] = [];
-    if (validType) {
+    if (typeFilter === "post" || typeFilter === "page") {
       conditions.push("e.type = ?");
-      args.push(validType);
+      args.push(typeFilter);
     }
-    if (validStatus) {
+    if (statusFilter === "draft" || statusFilter === "published" || statusFilter === "archived") {
       conditions.push("e.status = ?");
-      args.push(validStatus);
+      args.push(statusFilter);
     }
-    if (authorIdFilter !== undefined) {
+    if (!canManageAny) {
       conditions.push("e.author_id = ?");
-      args.push(authorIdFilter);
+      args.push(user.id);
     }
     const host = c.get("pluginHost");
     if (host) {
@@ -101,18 +115,16 @@ export function registerEntryListRoutes(app: Router<ServerEnv>): void {
       });
     }
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")} ` : "";
+    const selectEntries = (includePinnedAt: boolean, suffix = "") =>
+      `SELECT e.*, u.display_name AS author_name FROM entries e LEFT JOIN users u ON e.author_id = u.id ${whereClause}${orderByPinned(includePinnedAt, sort)}${suffix}`;
     const pagination = parseOptionalPagination(c, { defaultLimit: 20, maxLimit: 100 });
 
     if (pagination === null) {
       const batchStmts: D1PreparedStatement[] = [
+        db.prepare(selectEntries(true)).bind(...args),
         db
           .prepare(
-            `SELECT e.*, u.display_name AS author_name FROM entries e LEFT JOIN users u ON e.author_id = u.id ${whereClause}ORDER BY e.pinned DESC, e.updated_at DESC, e.id DESC`,
-          )
-          .bind(...args),
-        db
-          .prepare(
-            `SELECT t.entry_id, t.locale, t.title, t.render_version, t.render_mode FROM entry_translations t INNER JOIN entries e ON t.entry_id = e.id ${whereClause}ORDER BY t.sort_order ASC, t.id ASC`,
+            `SELECT ${ENTRY_TRANSLATION_SUMMARY_COLS} FROM entry_translations t INNER JOIN entries e ON t.entry_id = e.id ${whereClause}ORDER BY t.sort_order ASC, t.id ASC`,
           )
           .bind(...args),
       ];
@@ -127,54 +139,78 @@ export function registerEntryListRoutes(app: Router<ServerEnv>): void {
         });
       }
 
-      const batchResults = await db.batch(batchStmts);
-      const entryRows = (batchResults[0]?.results ?? []) as Array<
-        TableRow<"entries"> & { author_name: string | null }
-      >;
+      const batchResults = await runWithPinnedAtFallback((includePinnedAt) => {
+        if (!includePinnedAt) {
+          batchStmts[0] = db.prepare(selectEntries(false)).bind(...args);
+        }
+        return db.batch(batchStmts);
+      });
+      const entryRows = (batchResults[0]?.results ?? []) as EntryWithAuthor[];
       if (entryRows.length === 0) {
         return c.json({ items: [] as AdminEntryListItemDTO[], total: 0 });
       }
 
-      const translationRows = (batchResults[1]?.results ?? []) as TranslationSummaryRow[];
-      const items = buildItems(entryRows, mapTranslations(translationRows));
+      const items = buildItems(
+        entryRows,
+        mapTranslations((batchResults[1]?.results ?? []) as TranslationSummaryRow[]),
+      );
       if (applyResults.length > 0) {
-        let offset = 2;
-        for (const fn of applyResults) {
-          offset += fn(batchResults, offset, items as unknown as Array<Record<string, unknown>>);
-        }
+        applyHydrateAppliers(
+          batchResults,
+          2,
+          items as unknown as Array<Record<string, unknown>>,
+          applyResults,
+        );
       }
       return c.json({ items, total: entryRows.length });
     }
 
-    const [countRes, entryBatchRes] = await db.batch([
-      db.prepare(`SELECT COUNT(*) AS total FROM entries e ${whereClause}`).bind(...args),
-      db
-        .prepare(
-          `SELECT e.*, u.display_name AS author_name FROM entries e LEFT JOIN users u ON e.author_id = u.id ${whereClause}ORDER BY e.pinned DESC, e.updated_at DESC, e.id DESC LIMIT ? OFFSET ?`,
-        )
-        .bind(...args, pagination.limit, pagination.offset),
-    ]);
+    const paginatedTrJsonExpr =
+      "COALESCE((SELECT json_group_array(json_object('entry_id', t.entry_id, 'locale', t.locale, 'title', t.title, 'render_version', t.render_version, 'render_mode', t.render_mode, 'sort_order', t.sort_order, 'id', t.id)) FROM entry_translations t WHERE t.entry_id = e.id), '[]') AS _translations_json";
+    const selectEntriesWithTr = (includePinnedAt: boolean, suffix = "") =>
+      `SELECT e.*, u.display_name AS author_name, ${paginatedTrJsonExpr} FROM entries e LEFT JOIN users u ON e.author_id = u.id ${whereClause}${orderByPinned(includePinnedAt, sort)}${suffix}`;
 
+    const paginatedResults = await runWithPinnedAtFallback((includePinnedAt) =>
+      db.batch([
+        db.prepare(`SELECT COUNT(*) AS total FROM entries e ${whereClause}`).bind(...args),
+        db
+          .prepare(selectEntriesWithTr(includePinnedAt, " LIMIT ? OFFSET ?"))
+          .bind(...args, pagination.limit, pagination.offset),
+      ]),
+    );
+    const [countRes, entryBatchRes] = paginatedResults;
     const total = Number((countRes?.results?.[0] as { total?: number } | undefined)?.total ?? 0);
-    const entryRows = (entryBatchRes?.results ?? []) as Array<
-      TableRow<"entries"> & { author_name: string | null }
-    >;
+    const entryRows = (entryBatchRes?.results ?? []) as EntryWithAuthor[];
     if (entryRows.length === 0) {
       return c.json({ items: [] as AdminEntryListItemDTO[], total });
     }
 
     const entryIds = entryRows.map((r) => r.id);
-    const items = buildItems(entryRows);
-    const idChunks = chunkArray(entryIds, 80);
+    const trMap = new Map<number, AdminEntryListItemDTO["translations"]>();
+    for (const row of entryRows) {
+      const embedded = safeJsonParse<
+        Array<TranslationSummaryRow & { sort_order?: number; id?: number }>
+      >(row._translations_json, []);
+      if (embedded.length > 1) {
+        embedded.sort((a, b) => {
+          const orderDiff = Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0);
+          if (orderDiff !== 0) return orderDiff;
+          return Number(a.id ?? 0) - Number(b.id ?? 0);
+        });
+      }
+      trMap.set(
+        row.id,
+        embedded.map((tr) => ({
+          locale: tr.locale as SupportedLocale,
+          title: tr.title,
+          renderVersion: tr.render_version,
+          renderMode: tr.render_mode as AdminEntryListItemDTO["translations"][number]["renderMode"],
+        })),
+      );
+    }
+    const items = buildItems(entryRows, trMap);
 
-    const secondStmts: D1PreparedStatement[] = idChunks.map((chunk) => {
-      const placeholders = chunk.map(() => "?").join(", ");
-      return db
-        .prepare(
-          `SELECT t.entry_id, t.locale, t.title, t.render_version, t.render_mode FROM entry_translations t WHERE t.entry_id IN (${placeholders}) ORDER BY t.sort_order ASC, t.id ASC`,
-        )
-        .bind(...chunk);
-    });
+    const secondStmts: D1PreparedStatement[] = [];
     const secondAppliers: HydrateApplier[] = [];
     if (host) {
       await host.kernel.events.serial("entry:hydrate-batch-plan", {
@@ -185,23 +221,14 @@ export function registerEntryListRoutes(app: Router<ServerEnv>): void {
       });
     }
 
-    const secondResults = await batchStatements(db, secondStmts, 50);
-    const trRows: TranslationSummaryRow[] = [];
-    for (let i = 0; i < idChunks.length; i++) {
-      for (const row of (secondResults[i]?.results ?? []) as TranslationSummaryRow[]) {
-        trRows.push(row);
-      }
-    }
-    if (secondAppliers.length > 0) {
-      let offset = idChunks.length;
-      for (const fn of secondAppliers) {
-        offset += fn(secondResults, offset, items as unknown as Array<Record<string, unknown>>);
-      }
-    }
-
-    const trMap = mapTranslations(trRows);
-    for (const item of items) {
-      item.translations = trMap.get(item.id) ?? [];
+    if (secondStmts.length > 0 && secondAppliers.length > 0) {
+      const secondResults = await batchStatements(db, secondStmts, 50);
+      applyHydrateAppliers(
+        secondResults,
+        0,
+        items as unknown as Array<Record<string, unknown>>,
+        secondAppliers,
+      );
     }
     return c.json({ items, total });
   });
@@ -213,7 +240,7 @@ export function registerEntryListRoutes(app: Router<ServerEnv>): void {
     const host = c.get("pluginHost");
     const includeRenderedHtml = c.req.query("includeRenderedHtml") !== "0";
     const trCols = includeRenderedHtml
-      ? "*"
+      ? "id, entry_id, locale, title, summary, ai_summary, content_md, rendered_html, toc_json, features_json, render_version, render_mode, sort_order, updated_at"
       : "id, entry_id, locale, title, summary, ai_summary, content_md, toc_json, features_json, render_version, render_mode, sort_order, updated_at";
     const batchStmts: D1PreparedStatement[] = [
       db.prepare("SELECT * FROM entries WHERE id = ? LIMIT 1").bind(id),
@@ -242,24 +269,8 @@ export function registerEntryListRoutes(app: Router<ServerEnv>): void {
     }
 
     const translationRows = (batchResults[1]?.results ?? []) as TableRow<"entry_translations">[];
-    const defaultFeatures: EntryFeatures = {
-      hasCode: false,
-      hasMath: false,
-      hasMermaid: false,
-      hasImages: false,
-    };
     const detail: AdminEntryDetailDTO = {
-      id: entryRow.id,
-      slug: entryRow.slug,
-      type: entryRow.type as AdminEntryDetailDTO["type"],
-      status: entryRow.status as AdminEntryDetailDTO["status"],
-      pinned: Boolean(entryRow.pinned),
-      listed: Boolean(entryRow.listed),
-      coverImage: entryRow.cover_image,
-      publishedAt: entryRow.published_at,
-      updatedAt: entryRow.updated_at,
-      authorId: entryRow.author_id,
-      tagSlugs: [],
+      ...mapEntryBaseFields(entryRow),
       translations: translationRows.map((tr) => ({
         id: tr.id,
         locale: tr.locale as SupportedLocale,
@@ -269,18 +280,19 @@ export function registerEntryListRoutes(app: Router<ServerEnv>): void {
         contentMd: tr.content_md,
         renderedHtml: includeRenderedHtml ? tr.rendered_html : "",
         toc: safeJsonParse<TocItem[]>(tr.toc_json, []),
-        features: safeJsonParse<EntryFeatures>(tr.features_json, defaultFeatures),
+        features: safeJsonParse<EntryFeatures>(tr.features_json, DEFAULT_FEATURES),
         renderVersion: tr.render_version,
         renderMode: tr.render_mode as AdminEntryDetailDTO["translations"][number]["renderMode"],
       })),
     };
 
     if (applyResults.length > 0) {
-      let offset = 2;
-      const target = [detail as unknown as Record<string, unknown>];
-      for (const fn of applyResults) {
-        offset += fn(batchResults, offset, target);
-      }
+      applyHydrateAppliers(
+        batchResults,
+        2,
+        [detail as unknown as Record<string, unknown>],
+        applyResults,
+      );
     }
     return c.json(detail);
   });

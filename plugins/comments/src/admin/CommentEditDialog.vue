@@ -22,16 +22,18 @@ const { t } = useAdminI18n();
     :open="open"
     :title="t('adminComments.editTitle')"
     size="md"
-    @close="emit('close')"
+    @update:open="(val) => { if (!val) emit('close'); }"
   >
     <RinColumn :gap="3">
-      <label class="rin-text" data-size="xs" data-weight="medium">
+      <label for="admin-comment-edit-content" class="rin-text" data-size="xs" data-weight="medium">
         {{ t("adminComments.contentLabel") }}
       </label>
       <textarea
+        id="admin-comment-edit-content"
         v-model="content"
         rows="5"
         class="admin-comment-edit-textarea"
+        :aria-label="t('adminComments.contentLabel')"
         :placeholder="t('adminComments.contentPlaceholder')"
       />
       <RinRow :gap="2" justify="end">
@@ -63,10 +65,16 @@ const { t } = useAdminI18n();
   font-size: 0.875rem;
   line-height: 1.5;
   resize: vertical;
+  transition:
+    border-color var(--rin-motion-fast),
+    box-shadow var(--rin-motion-fast);
 
-  &:focus {
+  &:focus,
+  &:focus-visible {
     outline: none;
     border-color: var(--rin-accent);
+    box-shadow: 0 0 0 3px
+      var(--rin-focus-ring, color-mix(in srgb, var(--rin-accent) 16%, transparent));
   }
 }
 </style>

@@ -46,6 +46,9 @@ async function setupCommentNotifyApp(options?: {
     "0006_plugin_storage.sql",
     "0007_edge_static_engine.sql",
     "0008_perf_indexes.sql",
+    "0011_entry_password.sql",
+    "0012_entry_pinned_at.sql",
+    "0013_entries_discovery_perf_indexes.sql",
   ]) {
     sqlite.exec(readFileSync(resolve(import.meta.dir, `../../migrations/${file}`), "utf8"));
   }
@@ -178,14 +181,17 @@ async function setupCommentNotifyApp(options?: {
   const app = createApiApp({ plugins });
 
   const ip = nextTestIp();
-  const publicHeaders = {
+  const nextPublicHeaders = () => ({
     "Content-Type": "application/json",
-    "CF-Connecting-IP": ip,
-  };
+    "CF-Connecting-IP": nextTestIp(),
+  });
   const loginRes = await app.fetch(
     new Request("http://localhost/v1/auth/login", {
       method: "POST",
-      headers: publicHeaders,
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": ip,
+      },
       body: JSON.stringify({ username: "admin", password: "admin123456", mode: "token" }),
     }),
     env,
@@ -213,7 +219,7 @@ async function setupCommentNotifyApp(options?: {
     }
   }
 
-  return { sqlite, env, app, captured, adminHeaders, publicHeaders, drainQueue };
+  return { sqlite, env, app, captured, adminHeaders, nextPublicHeaders, drainQueue };
 }
 
 describe("Notification Triggers & Reader Notices (#619)", () => {
@@ -233,7 +239,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
   });
 
   test("2. Admin replies to visitor on public route AND admin route -> 0 admin notifications, 1 replyNotice each", async () => {
-    const { app, env, captured, adminHeaders, publicHeaders, drainQueue } =
+    const { app, env, captured, adminHeaders, nextPublicHeaders, drainQueue } =
       await setupCommentNotifyApp({
         locale: "zh-CN",
       });
@@ -242,7 +248,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
     const vRes = await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           guestName: "Alice",
@@ -313,14 +319,14 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
   });
 
   test("3. Visitor 1 replies to Visitor 2 (auto-approved) -> 1 admin comment.replied + 1 reader comment.replyNotice", async () => {
-    const { app, env, captured, publicHeaders, drainQueue } = await setupCommentNotifyApp({
+    const { app, env, captured, nextPublicHeaders, drainQueue } = await setupCommentNotifyApp({
       locale: "en",
     });
 
     const r1 = await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           guestName: "Alice",
@@ -337,7 +343,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
     const r2 = await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           parentId: c1.id,
@@ -364,11 +370,11 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
   });
 
   test("4. Visitor self-replies (same email) -> 1 admin comment.replied, 0 reader reply emails", async () => {
-    const { app, env, captured, publicHeaders, drainQueue } = await setupCommentNotifyApp();
+    const { app, env, captured, nextPublicHeaders, drainQueue } = await setupCommentNotifyApp();
     const r1 = await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           guestName: "Alice",
@@ -385,7 +391,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
     await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           parentId: c1.id,
@@ -403,7 +409,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
   });
 
   test("5. Visitor replies to Admin (user role OR admin channel email) -> 1 admin comment.replied, 0 duplicate reader emails", async () => {
-    const { app, env, captured, adminHeaders, publicHeaders, drainQueue } =
+    const { app, env, captured, adminHeaders, nextPublicHeaders, drainQueue } =
       await setupCommentNotifyApp({
         adminChannelTo: "admin-inbox@example.com",
       });
@@ -424,7 +430,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
     await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           parentId: adminComment.id,
@@ -444,7 +450,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
     const gRes = await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           guestName: "Owner Guest",
@@ -461,7 +467,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
     await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           parentId: guestAdminComment.id,
@@ -478,7 +484,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
   });
 
   test("6 & 7. Pending comment -> comment.pending only; single & batch approval send approvedNotice + replyNotice; re-edit sends 0", async () => {
-    const { app, env, captured, adminHeaders, publicHeaders, drainQueue } =
+    const { app, env, captured, adminHeaders, nextPublicHeaders, drainQueue } =
       await setupCommentNotifyApp({
         locale: "zh-CN",
         commentsConfig: { requireApproval: true }, // omit notifyOn* to verify default true!
@@ -507,7 +513,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
     const pendingRes1 = await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           parentId: parent.id,
@@ -567,7 +573,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
     const pendingRes2 = await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           parentId: parent.id,
@@ -603,7 +609,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
   });
 
   test("8. Respects notifyOnReply and notifyOnApproval toggles independently", async () => {
-    const { sqlite, app, env, captured, adminHeaders, publicHeaders, drainQueue } =
+    const { sqlite, app, env, captured, adminHeaders, nextPublicHeaders, drainQueue } =
       await setupCommentNotifyApp({
         commentsConfig: { requireApproval: true, notifyOnReply: false, notifyOnApproval: true },
       });
@@ -629,7 +635,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
     const c1Res = await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           parentId: parent.id,
@@ -671,7 +677,7 @@ describe("Notification Triggers & Reader Notices (#619)", () => {
     const c2Res = await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: publicHeaders,
+        headers: nextPublicHeaders(),
         body: JSON.stringify({
           entryId: 1,
           parentId: parent.id,

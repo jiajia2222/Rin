@@ -82,5 +82,8 @@
         "queue": "rin-next-tasks"
       }
     ]
+  },
+  "triggers": {
+    "crons": ["0 * * * *"]
   }
 }

@@ -35,6 +35,12 @@ async function setupModulesEnv() {
       "utf8",
     ),
   );
+  sqlite.exec(
+    readFileSync(resolve(import.meta.dir, "../../migrations/0005_media_variants.sql"), "utf8"),
+  );
+  sqlite.exec(
+    readFileSync(resolve(import.meta.dir, "../../migrations/0011_entry_password.sql"), "utf8"),
+  );
 
   const mockQueue = createMockTaskQueue();
   const r2Store = new Map<string, { bytes: Uint8Array; contentType: string }>();
@@ -161,7 +167,7 @@ describe("@openrin/server Feature Modules and Syndication", () => {
 
     const postCommentRes = await req("/v1/comments", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.111" },
       body: JSON.stringify({
         entryId,
         guestName: "Alice",
@@ -911,7 +917,7 @@ describe("@openrin/server Feature Modules and Syndication", () => {
     });
     const pendingRes = await req("/v1/comments", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.112" },
       body: JSON.stringify({
         entryId,
         guestName: "PendingGuest",
@@ -924,7 +930,7 @@ describe("@openrin/server Feature Modules and Syndication", () => {
     // Reply to a pending comment must be rejected
     const replyPendingRes = await req("/v1/comments", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.113" },
       body: JSON.stringify({
         entryId,
         parentId: pendingComment.id,

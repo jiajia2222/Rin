@@ -3,7 +3,7 @@
   "id": "friends",
   "kind": "plugin",
   "name": "Friends",
-  "version": "1.0.2-dev",
+  "version": "1.2.13-dev",
   "author": "Rin",
   "description": "Blogroll links, public application flow, and optional Cron health checks",
   "i18n": {
@@ -21,6 +21,7 @@
     }
   },
   "defaultEnabled": true,
+  "affectsPublicSite": true,
   "server": "./src/server.ts",
   "ssr": "./src/ssr.tsx",
   "admin": "./src/admin.ts",
@@ -31,7 +32,14 @@
   "serverCapabilities": {
     "routes": ["/v1/friends", "/v1/admin/friends"],
     "publicReadRoutes": ["/v1/friends"],
-    "events": ["sitemap:urls", "analytics:overview-batch", "admin:settings-sections"],
+    "events": [
+      "sitemap:urls",
+      "analytics:overview-batch",
+      "admin:settings-sections",
+      "settings:before-save",
+      "media:collect-live-refs",
+      "media:rewrite-urls"
+    ],
     "services": ["mcp", "resources", "cron", "notifier", "queue"],
     "requiresServices": ["turnstile"],
     "bindings": ["rateLimiter"]

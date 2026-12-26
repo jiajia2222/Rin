@@ -15,7 +15,7 @@ const MAX_ARCHIVE_UPLOAD_BYTES = 50 * 1024 * 1024;
 
 export function createImporterRoutes() {
   const app = new Router<ServerEnv>();
-  app.use("*", requirePermission("site:manage"));
+  app.use("*", requirePermission("importer:run"));
 
   app.post(
     "/markdown",

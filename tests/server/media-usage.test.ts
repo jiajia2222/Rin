@@ -1,12 +1,19 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { registerCommentsMediaHooks } from "../../plugins/comments/src/server/media-hooks.ts";
+import { registerEntriesMediaHooks } from "../../plugins/entries/src/server/media-hooks.ts";
+import { registerFriendsMediaHooks } from "../../plugins/friends/src/server/media-hooks.ts";
 import {
-  extractReferencedMediaKeys,
-  listMediaWithReferenceCountsAndS3,
-  runMediaRefsBackfillChunk,
-} from "../../plugins/media/src/lib/media-usage.ts";
+  getMediaEventEmitter,
+  type MediaEventEmitter,
+  setMediaEventEmitter,
+} from "../../plugins/media/src/lib/media-hooks.ts";
+import { listMediaWithReferenceCountsAndS3 } from "../../plugins/media/src/lib/media-listing.ts";
+import { extractReferencedMediaKeys } from "../../plugins/media/src/lib/media-refs.ts";
+import { runMediaRefsBackfillChunk } from "../../plugins/media/src/lib/media-usage-backfill.ts";
+import { registerMomentsMediaHooks } from "../../plugins/moments/src/server/media-hooks.ts";
 import { createSqliteD1Mock } from "./d1-mock.ts";
 
 function setupDb() {
@@ -65,7 +72,31 @@ function setupDb() {
   };
 }
 
+function createMediaHooksEmitter(): MediaEventEmitter {
+  return {
+    async serial(name: string, payload: unknown) {
+      if (name === "media:collect-live-refs") {
+        registerFriendsMediaHooks(payload as never);
+        registerMomentsMediaHooks(payload as never);
+        registerCommentsMediaHooks(payload as never);
+        registerEntriesMediaHooks(payload as never);
+      }
+    },
+  } as never;
+}
+
 describe("listMediaWithReferenceCountsAndS3", () => {
+  let previousEmitter: MediaEventEmitter | null = null;
+
+  beforeEach(() => {
+    previousEmitter = getMediaEventEmitter();
+    setMediaEventEmitter(createMediaHooksEmitter());
+  });
+
+  afterEach(() => {
+    setMediaEventEmitter(previousEmitter);
+  });
+
   test("returns early when media_assets is empty", async () => {
     const { sqlite, d1 } = setupDb();
     sqlite
@@ -160,7 +191,7 @@ describe("listMediaWithReferenceCountsAndS3", () => {
 
     // Asset 1: user_avatar + entry 1 + moment 1 + friend 1 + site.avatar = 5
     expect(byId.get(1)?.referenceCount).toBe(5);
-    expect(byId.get(1)?.categories).toEqual(["entry", "branding"]);
+    expect(byId.get(1)?.categories).toEqual(["entry", "branding", "friend"]);
 
     // Asset 2 (extensionless): entry 1 + comment 1 = 2
     expect(byId.get(2)?.referenceCount).toBe(2);
@@ -240,11 +271,13 @@ describe("listMediaWithReferenceCountsAndS3", () => {
         "INSERT INTO users (id, username, email, password_hash, role, display_name) VALUES (1, 'admin', 'a@b.c', 'h', 'admin', 'Admin')",
       )
       .run();
-    sqlite
-      .prepare(
-        "INSERT INTO media_assets (id, key, url, mime_type, size_bytes, storage_backend, uploader_id) VALUES (1, 'uploads/cover.png', '/blob/uploads/cover.png', 'image/png', 100, 'r2', 1)",
-      )
-      .run();
+    const insAsset = sqlite.prepare(
+      "INSERT INTO media_assets (id, key, url, mime_type, size_bytes, storage_backend, uploader_id) VALUES (?, ?, ?, 'image/png', 100, 'r2', 1)",
+    );
+    insAsset.run(1, "uploads/cover.png", "/blob/uploads/cover.png");
+    for (let i = 2; i <= 25; i++) {
+      insAsset.run(i, `uploads/extra-${i}.png`, `/blob/uploads/extra-${i}.png`);
+    }
     const insEntry = sqlite.prepare(
       "INSERT INTO entries (id, type, slug, status, cover_image, author_id) VALUES (?, 'post', ?, 'published', ?, 1)",
     );
@@ -266,16 +299,48 @@ describe("listMediaWithReferenceCountsAndS3", () => {
     } as never;
 
     const first = await listMediaWithReferenceCountsAndS3(d1, { env });
-    expect(first.items.length).toBe(1);
+    expect(first.items.length).toBe(25);
     expect(queued.length).toBe(1);
     expect(queued[0]).toEqual({
       type: "media:backfill-refs",
-      data: { stage: "light", offset: 0 },
+      data: { stage: "light", offset: 0, scannedRecords: 0, indexedRefs: 0 },
     });
 
-    // Run 4-stage chunks manually (light -> moments -> comments -> entries)
-    const cLight = await runMediaRefsBackfillChunk(d1, env, 0, 10, "light");
+    // Run 4-stage chunks manually (light -> moments -> comments -> entries) with a stub job handle
+    const phases: Array<{ phase: string; meta?: Record<string, unknown> }> = [];
+    const completions: Array<Record<string, unknown> | undefined> = [];
+    let totalSet = 0;
+    let advances = 0;
+    const stubJob = {
+      id: "backfill-job-1",
+      generation: 1,
+      isCancelled: async () => false,
+      setTotal: async (n: number) => {
+        totalSet = n;
+      },
+      setPhase: async (phase: string, meta?: Record<string, unknown>) => {
+        phases.push({ phase, meta });
+      },
+      advance: async () => {
+        advances += 1;
+      },
+      complete: async (meta?: Record<string, unknown>) => {
+        completions.push(meta);
+      },
+      fail: async () => {},
+    };
+    const cLight = await runMediaRefsBackfillChunk(d1, env, 0, 10, "light", undefined, undefined, {
+      job: stubJob,
+      scannedRecords: 0,
+      indexedRefs: 0,
+    });
     expect(cLight.done).toBe(false);
+    expect(totalSet).toBe(4);
+    expect(advances).toBe(1);
+    expect(queued[1]).toMatchObject({
+      type: "media:backfill-refs",
+      _job: { id: "backfill-job-1", generation: 1, managed: true },
+    });
     const cMoments = await runMediaRefsBackfillChunk(d1, env, 0, 20, "moments");
     expect(cMoments.done).toBe(false);
     const cComments = await runMediaRefsBackfillChunk(d1, env, 0, 20, "comments");
@@ -283,9 +348,29 @@ describe("listMediaWithReferenceCountsAndS3", () => {
     const c1 = await runMediaRefsBackfillChunk(d1, env, 0, 15, "entries");
     expect(c1.done).toBe(false);
     expect(c1.processedEntries).toBe(15);
-    const c2 = await runMediaRefsBackfillChunk(d1, env, 15, 15, "entries");
+    const c2 = await runMediaRefsBackfillChunk(d1, env, 15, 15, "entries", undefined, undefined, {
+      job: stubJob,
+      scannedRecords: 15,
+      indexedRefs: 1,
+    });
     expect(c2.done).toBe(true);
     expect(c2.processedEntries).toBe(10);
+    expect(completions).toEqual([
+      {
+        reason: "adminMedia.taskBackfillRefsReason",
+        summary: "adminMedia.taskBackfillRefsDone",
+        summaryParams: { scanned: 25, refs: 1 },
+      },
+    ]);
+    expect(phases.some((p) => p.phase === "adminMedia.backfillStageDone")).toBe(true);
+
+    // Stale duplicate light message short-circuits cleanly once media.refs_indexed is true
+    const sentBeforeDup = queued.length;
+    const dupRes = await runMediaRefsBackfillChunk(d1, env, 0, 10, "light", undefined, undefined, {
+      job: stubJob,
+    });
+    expect(dupRes.done).toBe(true);
+    expect(queued.length).toBe(sentBeforeDup);
 
     const indexed = sqlite
       .prepare("SELECT value_json FROM site_settings WHERE key = 'media.refs_indexed'")
@@ -293,6 +378,7 @@ describe("listMediaWithReferenceCountsAndS3", () => {
     expect(indexed?.value_json).toBe("true");
 
     const after = await listMediaWithReferenceCountsAndS3(d1, { env });
-    expect(after.items[0]?.referenceCount).toBe(1);
+    const coverItem = after.items.find((item) => item.id === 1);
+    expect(coverItem?.referenceCount).toBe(1);
   });
 });

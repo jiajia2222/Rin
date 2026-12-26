@@ -1,6 +1,4 @@
 export {
-  classifyMirrorMutation,
-  parseCacheScopeHeader,
   publicPathToR2Key,
   r2KeyToPublicUrl,
   r2KeyToPurgeUrls,
@@ -9,14 +7,14 @@ export {
   clearMirrorDirty,
   createInitialMirrorJob,
   markMirrorDirty,
-  writeMirrorSyncProgress,
 } from "../mirror/storage.ts";
 export {
   dispatchMirrorSyncChunked,
   processMirrorFinalize,
   processMirrorRenderBatch,
+  syncMirrorFull,
+  syncMirrorMutation,
 } from "../mirror/sync-chunked.ts";
-export { syncMirrorFull, syncMirrorMutation } from "../mirror/sync-direct.ts";
 export {
   MIRROR_DIRTY_KEY,
   type MirrorDirtyMarker,

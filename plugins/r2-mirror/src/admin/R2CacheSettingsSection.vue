@@ -136,7 +136,12 @@ function getSecondsText(
     :gap="4"
   >
     <RinColumn :gap="3">
-      <div v-for="item in visibleResources" :key="item.key" class="r2-cache-rule-card">
+      <div
+        v-for="item in visibleResources"
+        :key="item.key"
+        class="r2-cache-rule-card"
+        data-rin-search-unit
+      >
         <RinColumn :gap="3">
           <RinRow :gap="3" align="center" justify="between" wrap>
             <RinColumn :gap="1" style="min-width: 0; flex: 1 1 14rem;">
@@ -209,9 +214,12 @@ function getSecondsText(
 
 <style scoped lang="less">
 .r2-cache-rule-card {
-  padding: 1rem 1.125rem;
-  border-radius: var(--rin-radius-lg);
-  border: 1px solid color-mix(in srgb, var(--rin-border) 80%, transparent);
-  background: color-mix(in srgb, var(--rin-surface-muted) 25%, var(--rin-surface));
+  padding-block: 0.25rem;
+  background: transparent;
+
+  & + & {
+    padding-top: 1.125rem;
+    border-top: 1px solid var(--rin-border);
+  }
 }
 </style>

@@ -1,49 +1,14 @@
-import { LOCALE_LABELS } from "@openrin/contracts/lite";
+import { formatDateInTz } from "@openrin/blog-core/format-time";
+import { LOCALE_LABELS, resolveEffectiveTimeZone } from "@openrin/contracts/lite";
 import { buildLocalizedPath } from "@openrin/i18n/routing";
 import { RawHtml } from "@openrin/jsx";
-import { Avatar, RinImage, type ThemePageProps } from "@openrin/theme-sdk";
+import { Avatar, type ThemePageProps } from "@openrin/theme-sdk";
 import { Column, Icon, Row, Text } from "@openrin/ui/ssr";
-import { Sparkles } from "lucide";
+import { Eye, EyeOff, Folder, Lock } from "lucide";
 import { ClassicToc } from "../components/ClassicToc.tsx";
 import { getClassicLabels } from "../labels.ts";
 import { BaseLayout } from "../layouts/BaseLayout.tsx";
 import type { EntryPageSlots, EntryPageViewModel } from "../types.ts";
-
-const FIRST_IMG_SRC_RE = /<img\b[^>]*\bsrc=(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i;
-
-function normalizeImageComparable(raw: string): { host: string | null; pathname: string } | null {
-  const cleaned = raw.trim().replace(/&amp;/gi, "&").split("#")[0]?.trim() ?? "";
-  if (!cleaned) return null;
-  const isRelative = cleaned.startsWith("/") && !cleaned.startsWith("//");
-  try {
-    const parsed = new URL(cleaned, "https://rin.local");
-    let pathname = parsed.pathname;
-    try {
-      pathname = decodeURIComponent(pathname);
-    } catch {
-      // Keep raw pathname if percent-encoding is malformed
-    }
-    if (pathname.length > 1 && pathname.endsWith("/")) {
-      pathname = pathname.slice(0, -1);
-    }
-    return { host: isRelative ? null : parsed.host.toLowerCase(), pathname };
-  } catch {
-    return null;
-  }
-}
-
-export function isCoverDuplicatedInProse(coverImage: string, renderedHtml: string): boolean {
-  if (!coverImage || !renderedHtml) return false;
-  const match = FIRST_IMG_SRC_RE.exec(renderedHtml);
-  const firstSrc = match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
-  if (!firstSrc) return false;
-  const cover = normalizeImageComparable(coverImage);
-  const firstImg = normalizeImageComparable(firstSrc);
-  if (!cover || !firstImg) return false;
-  if (cover.pathname !== firstImg.pathname) return false;
-  if (cover.host !== null && firstImg.host !== null && cover.host !== firstImg.host) return false;
-  return true;
-}
 
 export function Entry({
   model,
@@ -52,13 +17,14 @@ export function Entry({
 }: ThemePageProps<EntryPageViewModel, EntryPageSlots>) {
   const { site, entry } = model;
   const labels = getClassicLabels(site.locale);
-  const publishedDate = (entry.publishedAt ?? entry.updatedAt).slice(0, 10);
-  const updatedDate = entry.updatedAt.slice(0, 10);
-  const hasToc = entry.toc.length > 1;
-  const showCover =
-    site.themeSettings.showCoverInEntry === true &&
-    Boolean(entry.coverImage) &&
-    !isCoverDuplicatedInProse(entry.coverImage!, entry.renderedHtml);
+  const timezone = resolveEffectiveTimeZone(
+    (site as { timezone?: string }).timezone,
+    site.defaultLocale ?? site.locale,
+  );
+  const publishedDate = formatDateInTz(entry.publishedAt ?? entry.updatedAt, timezone);
+  const updatedDate = formatDateInTz(entry.updatedAt, timezone);
+  const isProtected = Boolean(entry.isProtected);
+  const hasToc = !isProtected && entry.toc.length > 1;
 
   return (
     <BaseLayout
@@ -74,7 +40,11 @@ export function Entry({
     >
       <div class="classic-page-shell classic-show">
         <div class="classic-entry-layout">
-          {hasToc ? <div class="classic-toc-spacer" aria-hidden="true" /> : null}
+          {hasToc ? (
+            <div class="classic-toc-spacer" aria-hidden="true" />
+          ) : isProtected ? (
+            <div class="classic-toc-spacer" data-rin-toc-spacer="" aria-hidden="true" hidden />
+          ) : null}
 
           <Column gap={6} class="classic-wauto" style="min-width: 0;">
             <article class="classic-entry-article">
@@ -89,17 +59,47 @@ export function Entry({
 
               <header>
                 <Row gap={2} align="center" wrap class="classic-entry-meta">
-                  <Text as="time" size="xs" tone="muted">
+                  <time
+                    class="rin-text"
+                    data-tone="muted"
+                    data-size="xs"
+                    datetime={entry.publishedAt ?? entry.updatedAt}
+                  >
                     {site.t("entry.publishedOn")} {publishedDate}
-                  </Text>
+                  </time>
                   {updatedDate !== publishedDate ? (
-                    <Text as="time" size="xs" tone="muted">
+                    <time
+                      class="rin-text"
+                      data-tone="muted"
+                      data-size="xs"
+                      datetime={entry.updatedAt}
+                    >
                       {site.t("entry.updatedOn")} {updatedDate}
-                    </Text>
+                    </time>
                   ) : null}
-                  <Text size="xs" tone="muted">
-                    {site.t("entry.readingTime", { minutes: entry.readingTimeMinutes })}
-                  </Text>
+                  {isProtected ? (
+                    <span class="classic-entry-protected-badge">
+                      <Icon icon={Lock} size={12} />
+                      <span>{labels.protectedBadge}</span>
+                    </span>
+                  ) : (
+                    <Text size="xs" tone="muted">
+                      {site.t("entry.readingTime", { minutes: entry.readingTimeMinutes })}
+                    </Text>
+                  )}
+                  {entry.category ? (
+                    <a
+                      href={buildLocalizedPath(
+                        `/categories/${entry.category.slug}`,
+                        site.locale,
+                        site.defaultLocale,
+                      )}
+                      class="classic-category-badge"
+                    >
+                      <Icon icon={Folder} size={12} />
+                      <span>{entry.category.name}</span>
+                    </a>
+                  ) : null}
                   {slots.entryMeta}
                   <span
                     class="classic-entry-admin-actions"
@@ -118,37 +118,80 @@ export function Entry({
                   <summary>{labels.tocLabel}</summary>
                   <ClassicToc toc={entry.toc} style="margin-top: 0.625rem;" />
                 </details>
-              ) : null}
-
-              {entry.aiSummary && site.modules["ai-summary"] ? (
-                <aside class="classic-ai-summary">
-                  <Row gap={2} align="center" class="classic-ai-summary-head">
-                    <Icon icon={Sparkles} size={15} class="classic-ai-summary-icon" />
-                    <span class="classic-ai-summary-title">{site.t("entry.aiSummaryTitle")}</span>
-                  </Row>
-                  <p class="classic-ai-summary-body">{entry.aiSummary}</p>
-                </aside>
-              ) : null}
-
-              {showCover && entry.coverImage ? (
-                <figure class="classic-entry-cover">
-                  <RinImage
-                    src={entry.coverImage}
-                    alt={entry.title}
-                    size="lg"
-                    sizes="(max-width: 768px) 100vw, 840px"
-                    loading="eager"
-                  />
-                </figure>
+              ) : isProtected ? (
+                <details class="classic-mobile-toc" data-rin-mobile-toc="" hidden>
+                  <summary>{labels.tocLabel}</summary>
+                  <ul class="rin-toc-list" data-rin-toc-list="" style="margin-top: 0.625rem;" />
+                </details>
               ) : null}
 
               {slots.beforeContent ? (
                 <div class="classic-before-content">{slots.beforeContent}</div>
               ) : null}
 
-              <div class="rin-prose classic-prose" style="margin-top: 1rem;">
-                <RawHtml html={entry.renderedHtml} />
-              </div>
+              {isProtected ? (
+                <div
+                  class="classic-entry-lock"
+                  data-rin-island="entry-unlock"
+                  data-hydrate="load"
+                  data-slug={entry.slug}
+                  data-locale={site.locale}
+                >
+                  <div class="classic-entry-lock-icon" aria-hidden="true">
+                    <Icon icon={Lock} size={20} />
+                  </div>
+                  <h2 class="classic-entry-lock-title">{labels.protectedTitle}</h2>
+                  <p class="classic-entry-lock-desc">{labels.protectedDesc}</p>
+                  {entry.passwordHint ? (
+                    <p class="classic-entry-lock-hint">
+                      <span class="classic-entry-lock-hint-label">{labels.passwordHintLabel}</span>
+                      <span>{entry.passwordHint}</span>
+                    </p>
+                  ) : null}
+                  <form class="classic-entry-lock-form" data-rin-unlock-form="">
+                    <div class="classic-entry-lock-field">
+                      <input
+                        type="password"
+                        class="classic-entry-lock-input"
+                        data-rin-unlock-input=""
+                        autocomplete="current-password"
+                        placeholder={labels.passwordPlaceholder}
+                        aria-label={labels.passwordPlaceholder}
+                        required
+                      />
+                      <button
+                        type="button"
+                        class="classic-entry-lock-toggle"
+                        data-rin-unlock-toggle=""
+                        data-show-label={labels.showPassword}
+                        data-hide-label={labels.hidePassword}
+                        aria-label={labels.showPassword}
+                        aria-pressed="false"
+                      >
+                        <span class="classic-entry-lock-eye-show" aria-hidden="true">
+                          <Icon icon={Eye} size={17} />
+                        </span>
+                        <span class="classic-entry-lock-eye-hide" aria-hidden="true">
+                          <Icon icon={EyeOff} size={17} />
+                        </span>
+                      </button>
+                    </div>
+                    <button type="submit" class="classic-entry-lock-btn">
+                      {labels.unlockButton}
+                    </button>
+                  </form>
+                  <p
+                    class="classic-entry-lock-error"
+                    data-rin-unlock-error=""
+                    role="alert"
+                    hidden
+                  />
+                </div>
+              ) : (
+                <div class="rin-prose classic-prose" style="margin-top: 1rem;">
+                  <RawHtml html={entry.renderedHtml} />
+                </div>
+              )}
 
               {slots.afterProse ? <div class="classic-after-prose">{slots.afterProse}</div> : null}
 
@@ -191,11 +234,29 @@ export function Entry({
           </Column>
 
           {hasToc ? (
-            <aside class="classic-desktop-toc" aria-label={labels.tocLabel}>
+            <aside
+              class="classic-desktop-toc"
+              id="rin-toc"
+              data-rin-comments-toc-anchor=""
+              aria-label={labels.tocLabel}
+            >
               <Text as="h2" size="lg" weight="bold" class="classic-toc-heading">
                 {labels.tocLabel}
               </Text>
-              <ClassicToc toc={entry.toc} defaultOpenFirst />
+              <ClassicToc toc={entry.toc} />
+            </aside>
+          ) : isProtected ? (
+            <aside
+              class="classic-desktop-toc"
+              id="rin-toc"
+              data-rin-comments-toc-anchor=""
+              aria-label={labels.tocLabel}
+              hidden
+            >
+              <Text as="h2" size="lg" weight="bold" class="classic-toc-heading">
+                {labels.tocLabel}
+              </Text>
+              <ul class="rin-toc-list" data-rin-toc-list="" />
             </aside>
           ) : null}
         </div>

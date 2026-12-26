@@ -1,0 +1,175 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Target version to release from main (e.g. 1.2.1)"
+        type: string
+        required: true
+      sdk_version:
+        description: "Optional @openrin/* SDK semver override (defaults to version)"
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: "Validate and build without pushing commits or tag"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release-rin-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release v<version> directly from main
+    if: github.repository == 'openRin/Rin'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_BOT_TOKEN || github.token }}
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Validate Branch & Target Version
+        id: plan
+        env:
+          BRANCH: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SDK_VERSION: ${{ inputs.sdk_version }}
+        run: |
+          if [ "${BRANCH}" != "main" ]; then
+            echo "::error::release.yml must be run on main (current: ${BRANCH})."
+            exit 1
+          fi
+          VERSION="${INPUT_VERSION#v}"
+          if [[ "${VERSION}" == *-dev* ]]; then
+            echo "::error::dev versions cannot be released to npm."
+            exit 1
+          fi
+          if ! [[ "${VERSION}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semver version '${INPUT_VERSION}'. Expected X.Y.Z (e.g. 1.2.1)."
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          PRERELEASE="${BASH_REMATCH[4]}"
+          SDK_VERSION="${INPUT_SDK_VERSION#v}"
+          SDK_VERSION="${SDK_VERSION:-${VERSION}}"
+          if [[ "${SDK_VERSION}" == *-dev* ]] || ! [[ "${SDK_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid sdk_version '${INPUT_SDK_VERSION}'."
+            exit 1
+          fi
+          TAG="v${VERSION}"
+          NEXT_DEV=""
+          if [ -z "${PRERELEASE}" ]; then
+            NEXT_DEV="${MAJOR}.${MINOR}.$((PATCH + 1))-dev"
+          fi
+
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::error::Tag ${TAG} already exists."
+            exit 1
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "sdk_version=${SDK_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "next_dev=${NEXT_DEV}" >> "$GITHUB_OUTPUT"
+          echo "Planned release: tag=${TAG} sdk=${SDK_VERSION} next_dev=${NEXT_DEV:-<none>}"
+
+      - name: Bump Versions & Wait for SDK
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          SDK_VERSION: ${{ steps.plan.outputs.sdk_version }}
+        run: |
+          bun run blog:version "${VERSION}" --sdk "${SDK_VERSION}"
+          SENTINELS=("@openrin/cli" "@openrin/contracts" "@openrin/web-host" "@openrin/plugin-themes" "@openrin/server")
+          for pkg in "${SENTINELS[@]}"; do
+            for i in $(seq 1 60); do
+              v=$(npm view "${pkg}@${SDK_VERSION}" version 2>/dev/null || echo "")
+              if [ "${v}" = "${SDK_VERSION}" ]; then
+                echo "Resolved ${pkg}@${SDK_VERSION} on npm."
+                break
+              fi
+              if [ $((i % 6)) -eq 0 ]; then
+                echo "Still waiting for ${pkg}@${SDK_VERSION} on npm (${i}/60)..."
+              fi
+              if [ "${i}" = "60" ]; then
+                echo "::error::Timed out waiting for ${pkg}@${SDK_VERSION} on npm."
+                exit 1
+              fi
+              sleep 10
+            done
+          done
+          for attempt in 1 2 3; do
+            if bun install --no-cache; then
+              break
+            fi
+            if [ "${attempt}" = "3" ]; then
+              echo "::error::bun install --no-cache failed after 3 attempts."
+              exit 1
+            fi
+            echo "Transient npm CDN lag on attempt ${attempt}; retrying in 15s..."
+            sleep 15
+          done
+
+      - name: Verify, Tag & Bump Dev
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          NEXT_DEV: ${{ steps.plan.outputs.next_dev }}
+        run: |
+          bun run plugins:sync
+          bun run lint
+          bun run check
+          bun run test
+          bun run blog:verify
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json bun.lock packages/*/package.json plugins/*/package.json packages/*/rin.plugin.json plugins/*/rin.plugin.json
+          git commit -m "chore(release): ${TAG}"
+          git tag -a "${TAG}" -m "Release ${TAG}"
+
+          if [ -n "${NEXT_DEV}" ]; then
+            bun run blog:version "${NEXT_DEV}"
+            git add package.json packages/*/package.json plugins/*/package.json packages/*/rin.plugin.json plugins/*/rin.plugin.json
+            git commit -m "chore(release): bump main to ${NEXT_DEV}"
+          fi
+
+      - name: Push Commits & Tag
+        if: ${{ !inputs.dry_run }}
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          git push origin "HEAD:main" "${TAG}"
+
+      - name: Trigger Publish Workflow
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN != '' }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          SDK_VERSION: ${{ steps.plan.outputs.sdk_version }}
+        run: |
+          if [ "${HAS_BOT_TOKEN}" = "true" ]; then
+            echo "RELEASE_BOT_TOKEN pushed ${TAG}; tag push will trigger publish-blog.yml automatically."
+            exit 0
+          fi
+          gh workflow run publish-blog.yml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref "${TAG}" \
+            -f channel=release \
+            -f version="${VERSION}" \
+            -f sdk_version="${SDK_VERSION}" \
+            -f dry_run=false

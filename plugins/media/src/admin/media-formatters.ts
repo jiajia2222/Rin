@@ -4,9 +4,10 @@ import type { TranslateFn } from "@openrin/i18n";
 import { FileText, Globe, Link2, Sparkles, User } from "lucide-vue-next";
 import type { Router } from "vue-router";
 
-export function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number, fixedKb = false): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} KB`;
+  if (bytes < 1024 * 1024)
+    return `${fixedKb ? (bytes / 1024).toFixed(1) : Math.ceil(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
@@ -45,7 +46,7 @@ export function formatRefLabel(t: TranslateFn, refItem: MediaReferenceDTO): stri
     case "friends_notice":
       return t("adminMedia.refFriendsNotice");
     case "comment":
-      return `${t("adminModules.mod_comments")}: ${refItem.label}`;
+      return t("adminMedia.refComment", { label: refItem.label });
     case "setting":
       return `${t("admin.settings")}: ${refItem.label}`;
     default:

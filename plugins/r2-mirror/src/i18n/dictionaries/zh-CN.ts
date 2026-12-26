@@ -1,19 +1,24 @@
 export const r2MirrorAdmin = {
   adminSettings: {
-    mirrorBannerTitle: "建议首次生成静态页面缓存",
-    mirrorBannerDesc:
-      "检测到已绑定静态页面缓存存储桶（{{name}}），但尚未生成静态 HTML 缓存。点击下方按钮完成首次生成后，后续发布与编辑会自动增量更新。",
-    mirrorStaleTitle: "静态页面缓存待刷新",
-    mirrorStaleBadge: "待刷新",
-    mirrorStaleDesc:
-      "主题、站点配置或模块等全站级改动已保存，但尚未同步到 R2 静态页面缓存。你可以先完成所有调整，再一次性全量刷新。",
     mirrorRebuildNow: "立即刷新静态缓存",
-    mirrorRebuildRequiredToast:
-      "改动已保存。全站级变更不会自动全量重建，完成全部调整后请点击右下角提示中的「立即刷新静态缓存」。",
+    mirrorTaskFull: "全量刷新静态缓存",
+    mirrorTaskEntryHot: "即时刷新文章与首页缓存",
+    mirrorTaskEntryTail: "合并刷新归档与订阅缓存",
+    mirrorTaskDeps: "刷新受影响的静态页面",
+    mirrorTaskPlugin: "刷新插件静态缓存",
+    mirrorNoticeInitTitle: "R2 静态缓存正在初始化",
+    mirrorNoticeInitDesc: "首次构建完成前，经 R2 Mirror 托管的公开页面可能会暂时返回 404。",
+    mirrorNoticeSyncNow: "立即同步",
+    mirrorNoticeScheduledFullTitle: "已安排全站静态缓存刷新",
+    mirrorNoticeScheduledDesc: "最近的修改会在静默窗口结束后自动同步，也可点击立即刷新马上生效。",
+    mirrorNoticeRunNow: "立即刷新",
+    mirrorNoticeStaleTitle: "静态页面缓存待刷新",
+    mirrorNoticeStaleDesc:
+      "上次缓存同步未完成或存在待生效的全站改动，建议立即刷新以保持 R2 页面一致。",
     mirrorSection: "静态页面加速",
     r2CacheSection: "静态缓存策略",
     r2CacheSectionDesc:
-      "配置静态 HTML 页面与媒体对象的 Cache-Control 响应头。HTML 页面默认不设置 max-age（no-cache），保存后将标记静态缓存为待刷新，请按需点击「立即刷新静态缓存」使新响应头生效。",
+      "配置静态 HTML 页面与媒体对象的 Cache-Control 响应头。HTML 页面默认不设置 max-age（no-cache），保存后会自动排队在后台刷新静态缓存。",
     r2CacheHtmlTitle: "HTML 页面",
     r2CacheHtmlDesc: "文章、页面、首页、归档与标签页（默认 no-cache，不设置 max-age）",
     r2CacheFeedsTitle: "订阅与站点地图",
@@ -33,9 +38,9 @@ export const r2MirrorAdmin = {
     r2CacheCustomHeader: "自定义 Cache-Control 值",
     r2CachePreview: "生效响应头",
     mirrorSectionDesc:
-      "将公开页面预渲染为静态 HTML 存入 Cloudflare R2，实现静态站级访问速度。发布、编辑与评论时会自动增量更新对应页面；主题切换、站点设置、模块开关或批量导入等全站级变更会标记缓存为待刷新，完成全部调整后可一键全量重建。",
+      "将公开页面预渲染为静态 HTML 存入 Cloudflare R2，实现静态站级访问速度。发布与编辑文章会立即刷新正文与首页并自动合并刷新归档页；主题或站点设置等全站级改动会自动在后台防抖全量刷新，也可随时点击立即刷新。",
     mirrorSyncedPages: "已缓存 {{count}} 个静态页面",
-    mirrorSyncNow: "立即生成静态缓存",
+    mirrorLastSynced: "更新于 {{time}}",
     mirrorRebuild: "重新全量生成",
     mirrorSyncing: "正在生成...",
     mirrorSynced: "静态页面缓存已更新：写入 {{written}} 个文件，耗时 {{durationMs}} ms。",

@@ -16,26 +16,48 @@ export default defineServerPlugin<AiSummaryConfig>({
   description: "OpenAI-compatible entry summaries and translation via Cloudflare Queue",
   defaultEnabled: false,
   configSchema: AI_SUMMARY_CONFIG_SCHEMA,
-  inject: { required: ["queue", "ai"], optional: ["db"] },
+  inject: { required: ["queue", "ai"], optional: ["db", "router"] },
   apply(ctx, config) {
     const queue = ctx.require("queue");
 
+    ctx.inject(["router"], (rCtx) => {
+      const router = rCtx.require("router");
+      rCtx.onDispose(
+        router.lazy("/v1/admin/entries", () =>
+          import("./server/routes.ts").then((m) => m.createAiSummaryRoutes()),
+        ),
+      );
+    });
+
     ctx.onDispose(
-      queue.register("ai-summary", async (data, qCtx) => {
-        const entryId = Number(data.entryId);
-        const locale = typeof data.locale === "string" ? data.locale : undefined;
-        if (Number.isFinite(entryId) && entryId > 0) {
-          const { generateAiSummaryForEntry } = await import("./server/generate.ts");
-          await generateAiSummaryForEntry(
-            qCtx.db as unknown as D1Database,
-            entryId,
-            locale,
-            undefined,
-            "en",
-            qCtx.env as unknown as RinEnv,
-          );
-        }
-      }),
+      queue.register(
+        "ai-summary",
+        async (data, qCtx) => {
+          const entryId = Number(data.entryId);
+          const locale = typeof data.locale === "string" ? data.locale : undefined;
+          if (Number.isFinite(entryId) && entryId > 0) {
+            const { generateAiSummaryForEntry } = await import("./server/generate.ts");
+            await generateAiSummaryForEntry(
+              qCtx.db as unknown as D1Database,
+              entryId,
+              locale,
+              undefined,
+              "en",
+              qCtx.env as unknown as RinEnv,
+            );
+          }
+        },
+        {
+          pluginId: "ai-summary",
+          title: "Generate AI summary",
+          permission: "entries:manage:any",
+          cacheScope: (data) => {
+            const id = Number(data.entryId);
+            return Number.isInteger(id) && id > 0 ? `entry:${id}` : null;
+          },
+          retryable: true,
+        },
+      ),
     );
 
     if (config.autoSummarizeOnPublish) {
@@ -57,7 +79,12 @@ export default defineServerPlugin<AiSummaryConfig>({
           undefined,
           "en",
           payload.env as RinEnv | undefined,
-        ).catch(() => {});
+        ).catch((err) => {
+          console.error(
+            `[ai-summary] autoSummarizeOnPublish failed for entry ${payload.entryId}:`,
+            err,
+          );
+        });
       });
     }
 

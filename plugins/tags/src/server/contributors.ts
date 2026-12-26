@@ -14,22 +14,39 @@ export const tagsEntriesContributor: FastBatchContributor = {
     if (!tagSlug) return null;
     return {
       whereSql:
-        "EXISTS (SELECT 1 FROM entry_tags et INNER JOIN tags tg ON et.tag_id = tg.id WHERE et.entry_id = e.id AND tg.slug = ?)",
+        "e.id IN (SELECT et.entry_id FROM tags tg INNER JOIN entry_tags et ON et.tag_id = tg.id WHERE tg.slug = ?)",
       whereArgs: [tagSlug],
       rtt1Statements: [
         session
           .prepare(
-            `SELECT t.id, t.slug, t.name FROM tags t WHERE t.slug = ? AND EXISTS (SELECT 1 FROM entry_tags et INNER JOIN entries e ON e.id = et.entry_id WHERE et.tag_id = t.id AND e.type = ? AND ${PUBLIC_ENTRY_LISTED_SQL}) LIMIT 1`,
+            `SELECT t.id AS tag_id, t.slug, t.name FROM tags t WHERE t.slug = ? AND EXISTS (SELECT 1 FROM entry_tags et INNER JOIN entries e ON e.id = et.entry_id WHERE et.tag_id = t.id AND e.type = ? AND ${PUBLIC_ENTRY_LISTED_SQL}) LIMIT 1`,
           )
           .bind(tagSlug, type),
       ],
       parseRtt1(results, offset, state) {
-        state.matchedTag = (results[offset]?.results?.[0] ?? null) as TagDTO | null;
+        const raw = (results[offset]?.results?.[0] ?? null) as {
+          id?: number;
+          tag_id?: number;
+          slug: string;
+          name: string;
+        } | null;
+        state.matchedTag = raw
+          ? { id: raw.tag_id ?? raw.id!, slug: raw.slug, name: raw.name }
+          : null;
         return 1;
       },
     };
   },
   buildStatements(session, ctx) {
+    if (ctx.pageSubQuery && ctx.pageBindArgs) {
+      return [
+        session
+          .prepare(
+            `SELECT et.entry_id, tg.id AS tag_id, tg.slug, tg.name FROM entry_tags et INNER JOIN tags tg ON et.tag_id = tg.id WHERE et.entry_id IN (${ctx.pageSubQuery})`,
+          )
+          .bind(...ctx.pageBindArgs),
+      ];
+    }
     const entryIds = ctx.entryIds ?? [];
     if (entryIds.length === 0) return [];
     return chunkArray(entryIds, 80).map((chunk) => {

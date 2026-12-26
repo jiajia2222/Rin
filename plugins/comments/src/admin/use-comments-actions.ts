@@ -1,4 +1,5 @@
 import { toastApiError } from "@openrin/admin-runtime";
+import { useAdminBatchDelete } from "@openrin/blog-admin";
 import type {
   AdminCommentDTO,
   CommentBatchAction,
@@ -28,34 +29,58 @@ export function useCommentsActions(params: {
     opts: { fallbackError: string; onOptimistic?: () => void; onRollback?: () => void },
   ) => Promise<boolean>;
   loadEntrySummaries: (force?: boolean) => Promise<void>;
+  onAfterListShrink?: (removedCount: number) => Promise<void> | void;
+  onPendingCountDelta?: (delta: number) => void;
 }) {
-  const { t, items, filter, selectedEntryId, batch, optimisticRemove, loadEntrySummaries } = params;
+  const {
+    t,
+    items,
+    filter,
+    selectedEntryId,
+    batch,
+    optimisticRemove,
+    loadEntrySummaries,
+    onAfterListShrink,
+    onPendingCountDelta,
+  } = params;
 
   async function moderate(id: number, status: CommentStatus) {
     const idx = items.value.findIndex((item) => item.id === id);
     if (idx === -1) return;
     const prev = items.value[idx];
     if (!prev) return;
-    if (filter.value && filter.value !== status) {
+    const pendingDelta =
+      prev.status === "pending" && status !== "pending"
+        ? -1
+        : prev.status !== "pending" && status === "pending"
+          ? 1
+          : 0;
+    const removedFromView = Boolean(filter.value && filter.value !== status);
+    if (removedFromView) {
       items.value.splice(idx, 1);
       batch.removeFromSelection(id);
     } else {
       items.value[idx] = { ...prev, status };
     }
+    if (pendingDelta !== 0) onPendingCountDelta?.(pendingDelta);
     try {
       await commentsApi.moderateComment(id, status);
       if (selectedEntryId.value !== null) void loadEntrySummaries(true);
+      if (removedFromView) await onAfterListShrink?.(1);
     } catch (err) {
       const currentIdx = items.value.findIndex((item) => item.id === id);
       if (currentIdx !== -1) items.value[currentIdx] = prev;
       else if (!filter.value || filter.value === prev.status) {
         items.value.splice(Math.min(idx, items.value.length), 0, prev);
       }
+      if (pendingDelta !== 0) onPendingCountDelta?.(-pendingDelta);
       toastApiError(err, t("common.error"));
     }
   }
 
   async function remove(id: number) {
+    const target = items.value.find((item) => item.id === id);
+    const wasPending = target?.status === "pending";
     let detachedChildIds: number[] = [];
     const ok = await optimisticRemove(id, () => commentsApi.deleteComment(id), {
       fallbackError: t("common.error"),
@@ -68,102 +93,128 @@ export function useCommentsActions(params: {
           }
         }
         batch.removeFromSelection(id);
+        if (wasPending) onPendingCountDelta?.(-1);
       },
       onRollback: () => {
         for (const child of items.value) {
           if (detachedChildIds.includes(child.id)) child.parentId = id;
         }
+        if (wasPending) onPendingCountDelta?.(1);
       },
     });
     if (ok) {
       batch.removeFromSelection(id);
       if (selectedEntryId.value !== null) void loadEntrySummaries(true);
+      await onAfterListShrink?.(1);
     }
   }
+
+  const { runBatchMutation } = useAdminBatchDelete<
+    AdminCommentDTO,
+    { affectedIds: number[]; affectedCount: number }
+  >();
 
   async function runBatch(action: CommentBatchAction) {
-    const ids = batch.selectedItems.value.map((item) => item.id);
-    if (ids.length === 0 || batch.busy.value) return;
-    batch.busy.value = true;
-    try {
-      const res = await commentsApi.batchComments({ ids, action });
-      const affected = new Set(res.affectedIds.length > 0 ? res.affectedIds : ids);
-      if (action === "delete") {
-        items.value = items.value
-          .filter((item) => !affected.has(item.id))
-          .map((item) =>
-            item.parentId !== null && affected.has(item.parentId)
-              ? { ...item, parentId: null }
-              : item,
-          );
-        toast.success(t("adminComments.batchDeleted", { count: res.affectedCount }));
-      } else {
-        const nextStatus: CommentStatus = action === "approve" ? "approved" : "rejected";
-        if (filter.value && filter.value !== nextStatus) {
-          items.value = items.value.filter((item) => !affected.has(item.id));
-        } else {
-          items.value = items.value.map((item) =>
-            affected.has(item.id) ? { ...item, status: nextStatus } : item,
-          );
-        }
-        toast.success(
-          t(action === "approve" ? "adminComments.batchApproved" : "adminComments.batchRejected", {
-            count: res.affectedCount,
-          }),
+    let shrunkBy = 0;
+    await runBatchMutation({
+      items,
+      batch,
+      execute: (ids) => commentsApi.batchComments({ ids, action }),
+      applyResult: (res, affected) => {
+        const pendingAffected = items.value.reduce(
+          (sum, item) => sum + (affected.has(item.id) && item.status === "pending" ? 1 : 0),
+          0,
         );
-      }
-      batch.clearSelection();
-      if (selectedEntryId.value !== null) void loadEntrySummaries(true);
-    } catch (err) {
-      toastApiError(err, t("common.error"));
-    } finally {
-      batch.busy.value = false;
+        if (pendingAffected > 0) onPendingCountDelta?.(-pendingAffected);
+        if (action === "delete") {
+          items.value = items.value
+            .filter((item) => !affected.has(item.id))
+            .map((item) =>
+              item.parentId !== null && affected.has(item.parentId)
+                ? { ...item, parentId: null }
+                : item,
+            );
+          shrunkBy = res.affectedCount || affected.size;
+        } else {
+          const nextStatus: CommentStatus = action === "approve" ? "approved" : "rejected";
+          if (filter.value && filter.value !== nextStatus) {
+            const prevLen = items.value.length;
+            items.value = items.value.filter((item) => !affected.has(item.id));
+            shrunkBy = prevLen - items.value.length;
+          } else {
+            items.value = items.value.map((item) =>
+              affected.has(item.id) ? { ...item, status: nextStatus } : item,
+            );
+          }
+        }
+      },
+      successMessage: (res) =>
+        t(
+          action === "delete"
+            ? "adminComments.batchDeleted"
+            : action === "approve"
+              ? "adminComments.batchApproved"
+              : "adminComments.batchRejected",
+          { count: res.affectedCount },
+        ),
+      onAfterSuccess: async () => {
+        if (selectedEntryId.value !== null) void loadEntrySummaries(true);
+        if (shrunkBy > 0) await onAfterListShrink?.(shrunkBy);
+      },
+      errorMessage: () => t("common.error"),
+    });
+  }
+
+  const confirmDanger = async (
+    title: string,
+    description: string,
+    confirmLabel: string,
+    action: () => Promise<void>,
+  ) => {
+    if (
+      await confirmDialog({
+        title,
+        description,
+        confirmLabel,
+        cancelLabel: t("common.cancel"),
+        tone: "danger",
+      })
+    ) {
+      await action();
     }
-  }
+  };
 
-  async function confirmBatchReject() {
-    const ok = await confirmDialog({
-      title: t("adminConfirm.batchRejectCommentsTitle"),
-      description: t("adminConfirm.batchRejectCommentsDesc", { count: batch.selectedCount.value }),
-      confirmLabel: t("adminComments.batchReject"),
-      cancelLabel: t("common.cancel"),
-      tone: "danger",
-    });
-    if (ok) await runBatch("reject");
-  }
+  const confirmBatchReject = () =>
+    confirmDanger(
+      t("adminConfirm.batchRejectCommentsTitle"),
+      t("adminConfirm.batchRejectCommentsDesc", { count: batch.selectedCount.value }),
+      t("adminComments.batchReject"),
+      () => runBatch("reject"),
+    );
 
-  async function confirmBatchDelete() {
-    const ok = await confirmDialog({
-      title: t("adminConfirm.batchDeleteCommentsTitle"),
-      description: t("adminConfirm.batchDeleteCommentsDesc", { count: batch.selectedCount.value }),
-      confirmLabel: t("adminComments.batchDelete"),
-      cancelLabel: t("common.cancel"),
-      tone: "danger",
-    });
-    if (ok) await runBatch("delete");
-  }
+  const confirmBatchDelete = () =>
+    confirmDanger(
+      t("adminConfirm.batchDeleteCommentsTitle"),
+      t("adminConfirm.batchDeleteCommentsDesc", { count: batch.selectedCount.value }),
+      t("adminComments.batchDelete"),
+      () => runBatch("delete"),
+    );
 
-  async function confirmReject(c: AdminCommentDTO) {
-    const ok = await confirmDialog({
-      title: t("adminConfirm.rejectCommentTitle"),
-      description: t("adminConfirm.rejectCommentDesc", { author: c.authorName }),
-      confirmLabel: t("adminComments.reject"),
-      cancelLabel: t("common.cancel"),
-      tone: "danger",
-    });
-    if (ok) await moderate(c.id, "rejected");
-  }
+  const confirmReject = (c: AdminCommentDTO) =>
+    confirmDanger(
+      t("adminConfirm.rejectCommentTitle"),
+      t("adminConfirm.rejectCommentDesc", { author: c.authorName }),
+      t("adminComments.reject"),
+      () => moderate(c.id, "rejected"),
+    );
 
-  async function confirmRemove(c: AdminCommentDTO) {
-    const ok = await confirmDialog({
-      title: t("adminConfirm.deleteCommentTitle"),
-      description: t("adminConfirm.deleteCommentDesc", { author: c.authorName }),
-      confirmLabel: t("common.delete"),
-      cancelLabel: t("common.cancel"),
-      tone: "danger",
-    });
-    if (ok) await remove(c.id);
-  }
+  const confirmRemove = (c: AdminCommentDTO) =>
+    confirmDanger(
+      t("adminConfirm.deleteCommentTitle"),
+      t("adminConfirm.deleteCommentDesc", { author: c.authorName }),
+      t("common.delete"),
+      () => remove(c.id),
+    );
 
   const editingComment = ref<AdminCommentDTO | null>(null);
   const editContent = ref("");

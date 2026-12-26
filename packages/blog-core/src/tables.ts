@@ -10,8 +10,13 @@ declare module "@openrin/db" {
       author_id: number;
       cover_image: string | null;
       pinned: number;
+      pinned_at?: string | null;
       listed: number;
+      allow_raw_html?: number;
+      password_hash: string | null;
+      password_hint: string | null;
       published_at: string | null;
+      category_id?: number | null;
       created_at: string;
       updated_at: string;
     };
@@ -43,6 +48,21 @@ declare module "@openrin/db" {
       tag_id: number;
       created_at: string;
     };
+    entry_embeds: {
+      entry_id: number;
+      embed_type: string;
+      embed_key: string;
+    };
+    categories: {
+      id: number;
+      slug: string;
+      name: string;
+      description: string;
+      parent_id: number | null;
+      sort_order: number;
+      created_at: string;
+      updated_at: string;
+    };
     comments: {
       id: number;
       entry_id: number;
@@ -63,6 +83,7 @@ declare module "@openrin/db" {
       rendered_html: string;
       media_json: string;
       translations_json: string;
+      render_version?: number;
       created_at: string;
       updated_at: string;
     };
@@ -96,6 +117,7 @@ declare module "@openrin/db" {
       size_bytes: number;
       width: number | null;
       height: number | null;
+      blurhash?: string | null;
       storage_backend: string;
       uploader_id: number | null;
       created_at: string;
@@ -125,6 +147,27 @@ declare module "@openrin/db" {
       metric: number;
       dim_key: string;
       count: number;
+    };
+    analytics_events: {
+      id: number;
+      ts: number;
+      metric: number;
+      path: string;
+      region: string;
+      ip: string;
+      referer: string;
+    };
+    analytics_dict: {
+      id: number;
+      dim: number;
+      val: string;
+    };
+    analytics_rollups: {
+      tier: number;
+      bucket_ts: number;
+      visits: number;
+      comments: number;
+      payload: Uint8Array | ArrayBuffer | number[];
     };
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "@openrin/plugin-search",
-  "version": "1.0.2-dev",
+  "version": "1.2.13-dev",
   "description": "Multi-lingual D1 FTS5 full-text search across entries",
   "license": "MIT",
   "repository": {
@@ -21,6 +21,7 @@
     "./server": "./src/server.ts",
     "./ssr": "./src/ssr.tsx",
     "./migrations": "./src/migrations.ts",
+    "./styles.less": "./src/styles.less",
     "./island": "./src/island.ts",
     "./rin.plugin.json": "./rin.plugin.json"
   },
@@ -28,16 +29,16 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@openrin/contracts": "1.0.1",
-    "@openrin/core": "1.0.1",
-    "@openrin/i18n": "1.0.1",
-    "@openrin/plugin-kernel": "1.0.1",
-    "@openrin/server": "1.0.1",
-    "@openrin/theme-sdk": "1.0.1",
+    "@openrin/contracts": "1.2.12",
+    "@openrin/core": "1.2.12",
+    "@openrin/i18n": "1.2.12",
+    "@openrin/plugin-kernel": "1.2.12",
+    "@openrin/server": "1.2.12",
+    "@openrin/theme-sdk": "1.2.12",
     "lucide": "^1.0.0",
     "@openrin/blog-core": "workspace:*",
-    "@openrin/jsx": "1.0.1",
-    "@openrin/db": "1.0.1"
+    "@openrin/jsx": "1.2.12",
+    "@openrin/db": "1.2.12"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "latest",

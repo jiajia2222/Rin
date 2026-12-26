@@ -1,5 +1,6 @@
 import "@openrin/blog-core/events";
 import { defineServerPlugin } from "@openrin/plugin-kernel/server";
+import type { RinEnv } from "@openrin/server";
 import { createInsightsVisitSink, recordAnalyticsEvent } from "./core/collector.ts";
 import { METRIC } from "./core/constants.ts";
 import { ANALYTICS_INSIGHTS_MIGRATIONS } from "./migrations.ts";
@@ -11,9 +12,9 @@ export const analyticsInsightsServerPlugin = defineServerPlugin({
   name: "Analytics Insights",
   description: "Time-series stacked charts for visits and comments with tiered auto-compaction",
   defaultEnabled: true,
-  ownedTables: ["analytics_buckets"],
+  ownedTables: ["analytics_buckets", "analytics_events", "analytics_dict", "analytics_rollups"],
   migrations: ANALYTICS_INSIGHTS_MIGRATIONS,
-  inject: { required: ["router", "cron"], optional: ["analytics"] },
+  inject: { required: ["router", "cron"], optional: ["analytics", "queue", "cache"] },
   apply(ctx) {
     const router = ctx.require("router");
     const cron = ctx.require("cron");
@@ -28,11 +29,59 @@ export const analyticsInsightsServerPlugin = defineServerPlugin({
     );
 
     ctx.onDispose(
-      cron.register("analytics-insights:compact", async ({ db }) => {
+      cron.register("analytics-insights:compact", async ({ db, env }) => {
         const { compactAnalyticsBuckets } = await import("./core/compactor.ts");
-        await compactAnalyticsBuckets(db as unknown as D1Database).catch(() => {});
+        await compactAnalyticsBuckets(db as unknown as D1Database, {
+          env: env as unknown as RinEnv,
+        }).catch((err) => {
+          console.warn("[analytics-insights] Compaction failed:", err);
+        });
       }),
     );
+
+    ctx.inject(["cache"], (cacheCtx) => {
+      const cache = cacheCtx.require("cache");
+      if (cache.registerTableProvenance) {
+        cacheCtx.onDispose(
+          cache.registerTableProvenance({
+            tablePrefix: "analytics_",
+            ignore: true,
+            privateFallback: true,
+          }),
+        );
+      }
+      if (cache.registerSettingProvenance) {
+        cacheCtx.onDispose(
+          cache.registerSettingProvenance({
+            keyPrefix: "analytics.",
+            privateFallback: true,
+          }),
+        );
+      }
+    });
+
+    ctx.inject(["queue"], (qCtx) => {
+      const queue = qCtx.require("queue");
+      qCtx.onDispose(
+        queue.register(
+          "analytics-insights:compact",
+          async (_data, jobCtx) => {
+            const { maybeRunOpportunisticCompaction } = await import("./core/compactor.ts");
+            await maybeRunOpportunisticCompaction(jobCtx.db as unknown as D1Database, undefined, {
+              bypassIsolateGate: true,
+              env: jobCtx.env as unknown as RinEnv,
+            });
+          },
+          {
+            pluginId: "analytics-insights",
+            title: "Compact analytics rollups",
+            permission: "site:manage",
+            retryable: true,
+            silent: true,
+          },
+        ),
+      );
+    });
 
     ctx.on("comment:after-create", async (payload) => {
       if (!payload.db || !payload.pagePath) return;
@@ -43,10 +92,14 @@ export const analyticsInsightsServerPlugin = defineServerPlugin({
           pagePath: payload.pagePath,
           ip: payload.ip ?? "anon",
           region: payload.region || "unknown",
+          referer: payload.referer,
+          siteOrigin: payload.siteOrigin,
           entryId: payload.entryId,
         },
         payload.env as never,
-      ).catch(() => {});
+      ).catch((err) => {
+        console.warn("[analytics-insights] Failed to record comment event:", err);
+      });
     });
   },
 });

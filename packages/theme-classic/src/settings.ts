@@ -64,6 +64,28 @@ export const themeClassicSettingsSchema = [
     ],
   },
   {
+    key: "showCompactDescription",
+    label: "Show Subtitle in Compact Header",
+    description:
+      "Display the site description below the title when using the compact single-row header on desktop",
+    i18n: {
+      "zh-CN": {
+        label: "紧凑顶栏显示副标题",
+        description: "桌面端使用紧凑单行顶栏时，在站点名称下方显示站点简介",
+      },
+      "zh-TW": {
+        label: "緊湊頂欄顯示副標題",
+        description: "桌面端使用緊湊單行頂欄時，在網站名稱下方顯示網站簡介",
+      },
+      ja: {
+        label: "コンパクトヘッダーにサブタイトルを表示",
+        description: "デスクトップでコンパクトヘッダー使用時、サイト名の下に説明文を表示します",
+      },
+    },
+    type: "boolean",
+    defaultValue: false,
+  },
+  {
     key: "headerBehavior",
     label: "Header Behavior",
     description: "How the header behaves when scrolling the page",
@@ -215,27 +237,6 @@ export const themeClassicSettingsSchema = [
     },
     type: "boolean",
     defaultValue: true,
-  },
-  {
-    key: "showCoverInEntry",
-    label: "Show Cover Image in Entry",
-    description: "Display the cover image at the top of the article page",
-    i18n: {
-      "zh-CN": {
-        label: "文章详情显示封面图",
-        description: "在文章详情页顶部展示文章封面图",
-      },
-      "zh-TW": {
-        label: "文章詳情顯示封面圖",
-        description: "在文章詳情頁頂部顯示文章封面圖",
-      },
-      ja: {
-        label: "記事詳細でカバー画像を表示",
-        description: "記事詳細ページの上部にカバー画像を表示します",
-      },
-    },
-    type: "boolean",
-    defaultValue: false,
   },
   {
     key: "invertSvgLogoInDark",

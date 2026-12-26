@@ -1,25 +1,31 @@
-import { buildLocalizedPath } from "@openrin/i18n/routing";
-import type { MirrorMutationHint } from "./types.ts";
+import { buildEntryPath, getPostPermalinkFormatFromSite } from "@openrin/blog-core/contracts";
+import type { PublicSiteConfig } from "@openrin/contracts";
+import type { PublishedEntryRow } from "./types.ts";
 
-const EXACT_FILE_RE =
-  /^(?:robots\.txt|sitemap\.xml|rss\.xml|atom\.xml|feed\.json|[a-z]{2}(?:-[a-z]{2})?\/(?:rss\.xml|atom\.xml|feed\.json))$/i;
-
+export const MOMENTS_PAGE_SIZE = 20;
 export const FEED_OR_META_PATH_RE =
-  /^\/(?:robots\.txt|sitemap\.xml|rss\.xml|atom\.xml|feed\.json|[a-z]{2}(?:-[a-z]{2})?\/(?:rss\.xml|atom\.xml|feed\.json))$/i;
+  /^\/(?:robots\.txt|sitemap\.xml|sitemap\.xsl|rss\.xml|atom\.xml|feed\.json|[a-z]{2}(?:-[a-z]{2})?\/(?:rss\.xml|atom\.xml|feed\.json))$/i;
 
-export function publicPathToR2Key(pathname: string): string {
-  const trimmed = pathname.replace(/^\/+/, "");
-  if (!trimmed) return "index.html";
-  if (trimmed.endsWith("/")) return `${trimmed}index.html`;
-  if (EXACT_FILE_RE.test(trimmed)) return trimmed;
-  return `${trimmed}/index.html`;
+export function normalizeMirrorPath(raw: string): string {
+  const path = raw.trim();
+  if (!path) return "";
+  return `/${path.replace(/^\/+|\/+$/g, "")}`;
+}
+
+export function publicPathToR2Key(path: string): string {
+  const key = normalizeMirrorPath(path).slice(1);
+  if (!key) return "index.html";
+  return FEED_OR_META_PATH_RE.test(`/${key}`) ? key : `${key}/index.html`;
+}
+
+export function r2KeyToPublicPath(key: string): string {
+  return key === "index.html" ? "/" : `/${key.replace(/\/index\.html$/, "")}`;
 }
 
 export function r2KeyToPublicUrl(origin: string, key: string): string {
   const base = origin.replace(/\/+$/, "");
-  if (key === "index.html") return `${base}/`;
-  if (key.endsWith("/index.html")) return `${base}/${key.slice(0, -"/index.html".length)}`;
-  return `${base}/${key}`;
+  const path = r2KeyToPublicPath(key);
+  return `${base}${path}`;
 }
 
 export function r2KeyToPurgeUrls(origin: string, key: string): string[] {
@@ -33,158 +39,88 @@ export function r2KeyToPurgeUrls(origin: string, key: string): string[] {
 }
 
 export function collectPurgeUrls(origin: string, keys: readonly string[]): string[] {
-  const urls = new Set<string>();
-  for (const key of keys) {
-    for (const url of r2KeyToPurgeUrls(origin, key)) {
-      urls.add(url);
-    }
-  }
-  return [...urls];
+  return [...new Set(keys.flatMap((key) => r2KeyToPurgeUrls(origin, key)))];
 }
 
-function readPositiveInt(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+export function filterKeyGroups(
+  groups: Record<string, string[]> | undefined,
+  keep: (key: string) => boolean,
+) {
+  if (!groups) return;
+  const retained: Record<string, string[]> = {};
+  for (const [id, keys] of Object.entries(groups)) {
+    const live = keys.filter(keep);
+    if (live.length) retained[id] = live;
+  }
+  return Object.keys(retained).length ? retained : undefined;
 }
 
-function parsePositiveIdList(raw: string): number[] {
-  const ids: number[] = [];
-  const seen = new Set<number>();
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const id = Number(trimmed);
-    if (Number.isSafeInteger(id) && id > 0 && !seen.has(id)) {
-      seen.add(id);
-      ids.push(id);
-    }
-  }
-  return ids;
+export function localizedPaths(locales: readonly string[], defaultLocale: string, paths: string[]) {
+  return locales.flatMap((locale) => {
+    if (locale === defaultLocale) return paths;
+    const prefix = `/${locale.toLowerCase()}`;
+    return paths.map((path) => (path === "/" ? prefix : prefix + path));
+  });
 }
 
-export function parseCacheScopeHeader(raw: string | null): MirrorMutationHint | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (trimmed === "none" || trimmed === "full" || trimmed === "moments" || trimmed === "friends") {
-    return { scope: trimmed };
-  }
-  if (trimmed.startsWith("entry:")) {
-    const ids = parsePositiveIdList(trimmed.slice(6));
-    if (ids.length === 1) return { scope: "entry", entryId: ids[0] };
-    if (ids.length > 1) return { scope: "entry", entryIds: ids };
-    return { scope: "entry" };
-  }
-  if (trimmed.startsWith("comment:")) {
-    const ids = parsePositiveIdList(trimmed.slice(8));
-    if (ids.length === 1) return { scope: "comment", entryId: ids[0] };
-    if (ids.length > 1) return { scope: "comment", entryIds: ids };
-    return { scope: "comment" };
-  }
-  return null;
+export function paginated(base: string, count: number, pageSize: number): string[] {
+  const paths = [base || "/"];
+  const pages = Math.ceil(count / Math.max(1, pageSize));
+  for (let page = 2; page <= pages; page++) paths.push(`${base}/page/${page}`);
+  return paths;
 }
 
-const FULL_REBUILD_PREFIXES = [
-  "/api/v1/admin/theme",
-  "/api/v1/admin/settings",
-  "/api/v1/admin/modules",
-  "/api/v1/admin/import",
-  "/api/v1/auth/profile",
-  "/api/v1/plugins/demo-mode/rollback",
-] as const;
-
-function matchesPathPrefix(pathname: string, prefix: string): boolean {
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+export function buildTagPaths(
+  locales: readonly string[],
+  defaultLocale: string,
+  slug: string,
+  count: number,
+  pageSize: number,
+) {
+  return localizedPaths(locales, defaultLocale, paginated(`/tags/${slug}`, count, pageSize));
 }
 
-export function classifyMirrorMutation(
-  pathname: string,
-  _method: string,
-  body: Record<string, unknown> | null,
-): MirrorMutationHint {
-  if (
-    pathname.startsWith("/api/v1/admin/media") ||
-    pathname.startsWith("/api/v1/tokens") ||
-    pathname.startsWith("/api/v1/admin/plugins") ||
-    pathname.startsWith("/api/v1/admin/ai") ||
-    pathname.startsWith("/api/v1/analytics") ||
-    pathname.startsWith("/api/v1/admin/analytics") ||
-    pathname.startsWith("/api/v1/plugins/analytics-insights") ||
-    pathname === "/api/v1/admin/mirror/sync" ||
-    pathname.startsWith("/api/v1/admin/migrations") ||
-    pathname.startsWith("/api/v1/admin/notifications") ||
-    pathname.startsWith("/api/v1/admin/db-migrator") ||
-    pathname === "/api/v1/admin/entries/translate-batch" ||
-    pathname === "/api/v1/admin/entries/translate-batch/cancel" ||
-    /^\/api\/v1\/admin\/entries\/\d+\/ai-summary$/.test(pathname)
-  ) {
-    return { scope: "none" };
-  }
-  if (pathname === "/api/v1/admin/entries/batch") {
-    return { scope: "full" };
-  }
-  const entryMatch = pathname.match(/^\/api\/v1\/admin\/entries(?:\/(\d+))?/);
-  if (entryMatch) {
-    return {
-      scope: "entry",
-      entryId: readPositiveInt(body?.id) ?? (entryMatch[1] ? Number(entryMatch[1]) : undefined),
-    };
-  }
-  if (pathname.startsWith("/api/v1/comments") || pathname.startsWith("/api/v1/admin/comments")) {
-    const nested = body?.comment as Record<string, unknown> | undefined;
-    return {
-      scope: "comment",
-      entryId: readPositiveInt(body?.entryId) ?? readPositiveInt(nested?.entryId),
-    };
-  }
-  if (
-    pathname.startsWith("/api/v1/moments") ||
-    pathname.startsWith("/api/v1/admin/moments") ||
-    matchesPathPrefix(pathname, "/api/v1/admin/resources/moments")
-  ) {
-    return { scope: "moments" };
-  }
-  if (
-    pathname.startsWith("/api/v1/friends") ||
-    pathname.startsWith("/api/v1/admin/friends") ||
-    matchesPathPrefix(pathname, "/api/v1/admin/resources/friends")
-  ) {
-    return { scope: "friends" };
-  }
-  if (FULL_REBUILD_PREFIXES.some((prefix) => matchesPathPrefix(pathname, prefix))) {
-    return { scope: "full" };
-  }
-  return { scope: "none" };
+export function buildMomentsPaths(
+  locales: readonly string[],
+  defaultLocale: string,
+  count: number,
+  pageSize = MOMENTS_PAGE_SIZE,
+) {
+  return localizedPaths(locales, defaultLocale, paginated("/moments", count, pageSize));
 }
 
 export function buildCorePaths(
   locales: readonly string[],
   defaultLocale: string,
-  totalListedPosts: number,
+  postCount: number,
   pageSize: number,
-  modules: Record<string, boolean>,
-): string[] {
-  const paths = new Set<string>(["/sitemap.xml", "/robots.txt"]);
-  const totalPages = Math.max(1, Math.ceil(totalListedPosts / Math.max(1, pageSize)));
-  for (const loc of locales) {
-    const lp = (p: string) => buildLocalizedPath(p, loc as never, defaultLocale as never);
-    paths.add(lp("/"));
-    for (let p = 2; p <= totalPages; p += 1) paths.add(lp(`/page/${p}`));
-    paths.add(lp("/archive"));
-    paths.add(lp("/tags"));
-    if (modules.moments) paths.add(lp("/moments"));
-    if (modules.friends) paths.add(lp("/friends"));
-    if (modules.search) paths.add(lp("/search"));
-    paths.add(lp("/rss.xml"));
-    paths.add(lp("/atom.xml"));
-    paths.add(lp("/feed.json"));
+  modules: PublicSiteConfig["modules"],
+) {
+  const paths = [...paginated("", postCount, pageSize), "/archive"];
+  if (modules.tags !== false) paths.push("/tags");
+  for (const name of ["categories", "friends", "search"] as const) {
+    if (modules[name]) paths.push(`/${name}`);
   }
-  return [...paths];
+  paths.push("/rss.xml", "/atom.xml", "/feed.json");
+  return [
+    ...localizedPaths(locales, defaultLocale, paths),
+    "/sitemap.xml",
+    "/sitemap.xsl",
+    "/robots.txt",
+  ];
 }
 
-export function entryToLocalizedPaths(
-  entry: { slug: string; type: "post" | "page" },
-  locales: readonly string[],
-  defaultLocale: string,
-): string[] {
-  const base = entry.type === "page" ? `/${entry.slug}` : `/post/${entry.slug}`;
-  return locales.map((loc) => buildLocalizedPath(base, loc as never, defaultLocale as never));
+export function entryToLocalizedPaths(entry: PublishedEntryRow, site: PublicSiteConfig) {
+  const { enabledLocales, defaultLocale } = site.i18n;
+  const path = buildEntryPath(
+    {
+      id: entry.id,
+      type: entry.type,
+      slug: entry.slug,
+      publishedAt: entry.published_at,
+      updatedAt: entry.updated_at,
+    },
+    getPostPermalinkFormatFromSite(site),
+  );
+  return localizedPaths(enabledLocales, defaultLocale, [path]);
 }

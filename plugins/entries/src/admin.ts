@@ -2,10 +2,10 @@ import { loadBlogAdminLocale } from "@openrin/blog-core/i18n/admin-async";
 import { defineAdminPlugin } from "@openrin/plugin-kernel/admin";
 import { FileText } from "lucide-vue-next";
 import { defineAsyncComponent } from "vue";
-import AiSettingsSection from "./admin/AiSettingsSection.vue";
 import { mediaImagePicker } from "./admin/media-service.ts";
 import { loadEntriesAdminLocale } from "./i18n/admin-async.ts";
 
+const AiSettingsSection = defineAsyncComponent(() => import("./admin/AiSettingsSection.vue"));
 const EntriesSettingsSection = defineAsyncComponent(
   () => import("./admin/EntriesSettingsSection.vue"),
 );
@@ -64,6 +64,9 @@ export const entriesAdminPlugin = defineAdminPlugin({
         id: "entries-ai",
         component: AiSettingsSection,
         order: 20,
+        titleKey: "adminSettings.aiSection",
+        group: "content",
+        keywords: ["ai", "summary", "llm", "workers ai"],
       }),
     );
     ctx.inject(["media"], (mediaCtx) => {

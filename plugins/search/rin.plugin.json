@@ -18,11 +18,13 @@
       "description": "D1 FTS5 による多言語全文検索とショートカットモーダル"
     }
   },
-  "version": "1.0.2-dev",
+  "version": "1.2.13-dev",
   "author": "Rin",
   "defaultEnabled": true,
+  "affectsPublicSite": true,
   "server": "./src/server.ts",
   "ssr": "./src/ssr.tsx",
+  "styles": "./src/styles.less",
   "islands": {
     "Search": "./src/island.ts"
   },
@@ -34,7 +36,8 @@
       "entry:after-create",
       "entry:after-update",
       "entry:after-delete",
-      "entry:after-batch"
+      "entry:after-batch",
+      "entry:plain-text-updated"
     ],
     "services": ["mcp", "queue"],
     "bindings": ["rateLimiter"]

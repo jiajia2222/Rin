@@ -1,4 +1,5 @@
 import { defineRinAppConfig } from "@openrin/cli";
+import { BLOG_LOCKED_PLUGINS } from "./packages/preset-blog/src/index.ts";
 
 export default defineRinAppConfig({
   adminTitle: "Rin Admin",
@@ -9,13 +10,12 @@ export default defineRinAppConfig({
     "@openrin/theme-classic",
     "@openrin/plugin-admin-console",
     "@openrin/plugin-auth",
-    "@openrin/plugin-turnstile",
-    "@openrin/plugin-oauth-github",
     "plugins/entries",
     "plugins/media",
     "@openrin/plugin-renderer-jsx",
     "@openrin/plugin-themes",
     "plugins/tags",
+    "plugins/categories",
     "plugins/comments",
     "plugins/search",
     "plugins/moments",
@@ -28,6 +28,7 @@ export default defineRinAppConfig({
     "@openrin/plugin-modules",
     "@openrin/plugin-mcp",
     "plugins/r2-mirror",
+    "plugins/revisions",
   ],
-  lockedPlugins: ["admin-console", "auth", "entries", "renderer-jsx", "modules"],
+  lockedPlugins: BLOG_LOCKED_PLUGINS,
 });

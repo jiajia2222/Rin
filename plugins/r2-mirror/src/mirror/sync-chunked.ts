@@ -1,21 +1,36 @@
-import { type RinEnv, resolveMirrorBucket, resolveTaskQueue } from "@openrin/server";
-import { collectPurgeUrls } from "./paths.ts";
-import { prepareMirrorPlan } from "./plan.ts";
-import { renderBatchToR2 } from "./render.ts";
+import type { RinEnv } from "@openrin/server";
+import { resolveMirrorBucket, resolveTaskQueue } from "@openrin/server/bindings";
+import { AppError } from "@openrin/server/errors";
+import { assertWorkerAssetsFresh, getWorkerAssetManifestHash } from "./asset-fingerprint.ts";
+import { canRenderInline, enqueueChunks, processLegacyBatch } from "./chunk-queue.ts";
+import { publicPathToR2Key } from "./paths.ts";
+import { chunkValues, type PreparedMirrorPlan, prepareMirrorPlan } from "./plan.ts";
+import { renderBatchToR2Detailed } from "./render.ts";
 import {
   listR2KeysByPrefix,
-  purgeCloudflareZoneUrls,
   readMirrorR2CacheConfig,
   resolveMirrorDb,
-  writeMirrorSyncProgress,
-  writeMirrorSyncProgressIfAdvancing,
+  writeMirrorJson,
 } from "./storage.ts";
-import { finalizeSmallMirrorPlan, processMirrorFinalize } from "./sync-chunked-finalize.ts";
+import {
+  claimFinalizeLock,
+  finalizeSmallMirrorPlan,
+  processMirrorFinalize,
+} from "./sync-chunked-finalize.ts";
+import {
+  claimMirrorPublisher,
+  finishMirrorTaskIfLive,
+  isMirrorTaskSuperseded,
+  recoverMirrorPublisher,
+  releaseMirrorPublisher,
+  setMirrorChunkProgressIdempotent,
+} from "./task-job-sync.ts";
 import {
   type MirrorChunkReceipt,
   type MirrorJobPlan,
   type MirrorMutationHint,
   type MirrorRenderBatchPayload,
+  type MirrorSyncResult,
   mirrorJobChunkKey,
   mirrorJobChunkPrefix,
   mirrorJobFinalizeLockKey,
@@ -23,150 +38,212 @@ import {
   resolveMirrorBatchSize,
 } from "./types.ts";
 
-export { processMirrorFinalize } from "./sync-chunked-finalize.ts";
+export { claimFinalizeLock, processMirrorFinalize };
 
-const QUEUE_SEND_BATCH_LIMIT = 100;
+type SyncOptions = Pick<
+  MirrorRenderBatchPayload,
+  | "taskJobId"
+  | "taskGeneration"
+  | "startedAt"
+  | "trackProgress"
+  | "d1Bookmark"
+  | "expectedAssetsHash"
+  | "deployAssetsFingerprint"
+> &
+  Pick<MirrorJobPlan, "absorbedJobs"> & { retryDelayMs?: number };
 
-async function sendQueueMessages(
-  binding: Queue<unknown>,
-  messages: Array<{ body: unknown }>,
-): Promise<void> {
-  if (typeof binding.sendBatch === "function") {
-    for (let i = 0; i < messages.length; i += QUEUE_SEND_BATCH_LIMIT) {
-      await binding.sendBatch(messages.slice(i, i + QUEUE_SEND_BATCH_LIMIT));
-    }
-    return;
-  }
-  await Promise.all(messages.map((m) => binding.send(m.body)));
+interface DispatchResult extends Partial<MirrorSyncResult> {
+  queued: boolean;
+  busy?: boolean;
+  total: number;
+  written: number;
+}
+
+const empty = { written: 0, deleted: 0, purged: 0, durationMs: 0 };
+const TEXT_ENCODER = new TextEncoder();
+
+async function renderInline(
+  bucket: R2Bucket,
+  env: RinEnv,
+  origin: string,
+  plan: PreparedMirrorPlan,
+  options: SyncOptions & { startedAt: string },
+) {
+  const { writtenKeys, ...outcome } = await renderBatchToR2Detailed(
+    bucket,
+    env,
+    origin,
+    plan.pathsToWrite,
+    options.d1Bookmark,
+    plan.r2Cache,
+    plan.preloadedSite,
+    plan.prevHashes,
+    options,
+  );
+  const stats = await finalizeSmallMirrorPlan(bucket, env, origin, plan, writtenKeys, {
+    ...options,
+    trackProgress: options.trackProgress ?? false,
+    ...outcome,
+  });
+  return {
+    ...stats,
+    written: writtenKeys.length,
+    unchanged: outcome.unchangedKeys.length,
+    ...(outcome.failedKeys.length ? { failed: outcome.failedKeys.length } : {}),
+  };
+}
+
+export async function syncMirrorMutation(
+  env: RinEnv,
+  origin: string,
+  hint: MirrorMutationHint,
+  options: SyncOptions = {},
+): Promise<MirrorSyncResult> {
+  const startedAt = options.startedAt ?? new Date().toISOString();
+  const mirror = resolveMirrorBucket(env);
+  const plan = mirror && (await prepareMirrorPlan(env, hint, options.d1Bookmark));
+  if (!mirror || !plan) return { ok: true, scope: hint.scope, skipped: true, ...empty };
+  const stats = await renderInline(mirror.bucket, env, origin, plan, { ...options, startedAt });
+  return { ok: true, scope: plan.scope, ...stats };
+}
+
+export function syncMirrorFull(env: RinEnv, origin: string, options?: SyncOptions) {
+  return syncMirrorMutation(env, origin, { scope: "full" }, options);
 }
 
 export async function dispatchMirrorSyncChunked(
   env: RinEnv,
   origin: string,
   hint: MirrorMutationHint,
-  options?: { trackProgress?: boolean; startedAt?: string; d1Bookmark?: string },
-): Promise<{
-  queued: boolean;
-  written: number;
-  total?: number;
-  deleted?: number;
-  purged?: number;
-  durationMs?: number;
-}> {
-  const mirror = resolveMirrorBucket(env);
-  const plan = await prepareMirrorPlan(env, hint, options?.d1Bookmark);
-  if (!mirror || !plan) {
-    return { queued: false, written: 0, total: 0, deleted: 0, purged: 0, durationMs: 0 };
-  }
-  const startedAt = options?.startedAt ?? new Date().toISOString();
-  const trackProgress = Boolean(options?.trackProgress);
-  const batchSize = resolveMirrorBatchSize(env);
-  const r2Cache = await readMirrorR2CacheConfig(resolveMirrorDb(env.DB, options?.d1Bookmark));
-
-  if (plan.pathsToWrite.length <= batchSize) {
-    const writtenKeys = await renderBatchToR2(
-      mirror.bucket,
-      env,
-      origin,
-      plan.pathsToWrite,
-      options?.d1Bookmark,
-      r2Cache,
-    );
-    const finalized = await finalizeSmallMirrorPlan(mirror.bucket, env, origin, plan, writtenKeys, {
-      startedAt,
-      trackProgress,
+  options: SyncOptions = {},
+): Promise<DispatchResult> {
+  const { taskJobId, taskGeneration } = options;
+  if (!env.DB || !taskJobId || taskGeneration === undefined)
+    return dispatchPlan(env, origin, hint, options);
+  const claimed = await claimMirrorPublisher(env.DB, taskJobId, taskGeneration);
+  if (!claimed && !(await recoverMirrorPublisher(env.DB, taskJobId, taskGeneration)))
+    return { queued: true, busy: true, total: 0, written: 0 };
+  try {
+    // An abandoned plan may have published only some objects and dependencies.
+    const effective = claimed ? hint : { scope: "full" as const };
+    return await dispatchPlan(env, origin, effective, {
+      ...options,
+      d1Bookmark:
+        effective.scope === "full" ? "first-primary" : (options.d1Bookmark ?? "first-primary"),
     });
+  } catch (err) {
+    await releaseMirrorPublisher(env.DB, taskJobId, taskGeneration);
+    throw err;
+  }
+}
+
+async function dispatchPlan(
+  env: RinEnv,
+  origin: string,
+  hint: MirrorMutationHint,
+  options: SyncOptions,
+): Promise<DispatchResult> {
+  const {
+    startedAt = new Date().toISOString(),
+    d1Bookmark,
+    taskJobId,
+    taskGeneration,
+    trackProgress,
+  } = options;
+  const mirror = resolveMirrorBucket(env);
+  const emptyDeps =
+    hint.scope === "deps" &&
+    !hint.structuralTables?.length &&
+    !hint.paths?.length &&
+    !hint.targets?.length;
+  const plan = mirror && !emptyDeps && (await prepareMirrorPlan(env, hint, d1Bookmark));
+  if (!mirror || !plan) {
+    await finishMirrorTaskIfLive(env.DB, taskJobId, taskGeneration, "completed");
+    return { queued: false, total: 0, ...empty };
+  }
+  const { bucket } = mirror;
+  const total = plan.pathsToWrite.length;
+  const batchSize = resolveMirrorBatchSize(env);
+  if (canRenderInline(env, plan, batchSize)) {
     return {
       queued: false,
-      written: writtenKeys.length,
-      total: plan.pathsToWrite.length,
-      deleted: finalized.deleted,
-      purged: finalized.purged,
-      durationMs: finalized.durationMs,
+      total,
+      ...(await renderInline(bucket, env, origin, plan, { ...options, startedAt })),
     };
   }
-
   const queue = resolveTaskQueue(env);
-  if (!queue) {
-    throw new Error("TASK_QUEUE is required for chunked mirror sync");
-  }
-
-  const shouldRenderFirstBatchNow = !trackProgress && plan.scope !== "full";
-  const initialWritten = shouldRenderFirstBatchNow
-    ? await renderBatchToR2(
-        mirror.bucket,
-        env,
-        origin,
-        plan.pathsToWrite.slice(0, batchSize),
-        options?.d1Bookmark,
-        r2Cache,
-      )
-    : [];
-  if (initialWritten.length > 0) {
-    await purgeCloudflareZoneUrls(env, collectPurgeUrls(origin, initialWritten)).catch(() => 0);
-  }
-  const initialOffset = shouldRenderFirstBatchNow ? batchSize : 0;
-  const remainingPaths = plan.pathsToWrite.slice(initialOffset);
-  const chunks: string[][] = [];
-  for (let i = 0; i < remainingPaths.length; i += batchSize) {
-    chunks.push(remainingPaths.slice(i, i + batchSize));
-  }
-  const totalChunks = chunks.length;
-
+  if (!queue) throw new Error("TASK_QUEUE is required for chunked mirror sync");
+  const chunks = chunkValues(plan.pathsToWrite, batchSize);
+  const { preloadedSite: site, depsByPath: _depsByPath, ...storedPlan } = plan;
+  const preloadedSite =
+    site && TEXT_ENCODER.encode(JSON.stringify(site)).byteLength <= 32_768 ? site : undefined;
+  const r2Cache = plan.r2Cache ?? (await readMirrorR2CacheConfig(resolveMirrorDb(env, d1Bookmark)));
   const jobId = crypto.randomUUID();
-  const jobPlan: MirrorJobPlan = {
+  const expectedAssetsHash =
+    options.expectedAssetsHash ?? (await getWorkerAssetManifestHash()) ?? undefined;
+  const info = {
     jobId,
-    scope: plan.scope,
     startedAt,
-    epoch: plan.epoch,
-    pathsToWrite: plan.pathsToWrite,
-    keysToDelete: plan.keysToDelete,
-    writtenKeys: initialWritten,
-    baseKeys: plan.baseKeys,
-    entryKeys: plan.entryKeys,
+    taskJobId,
+    taskGeneration,
     r2Cache,
-    totalChunks,
-    totalPaths: plan.pathsToWrite.length,
-    initialWrittenCount: initialWritten.length,
+    expectedAssetsHash,
+    totalChunks: chunks.length,
+    totalPaths: total,
   };
-  await mirror.bucket.put(mirrorJobPlanKey(jobId), JSON.stringify(jobPlan), {
-    httpMetadata: { contentType: "application/json", cacheControl: "no-store" },
+  const job: MirrorJobPlan = {
+    absorbedJobs: options.absorbedJobs,
+    ...storedPlan,
+    ...info,
+    deployAssetsFingerprint: options.deployAssetsFingerprint,
+    writtenKeys: [],
+    initialWrittenCount: 0,
+  };
+  const messages = chunks.map((paths, chunkIndex) => {
+    const prevHashes: Record<string, string> = {};
+    for (const path of paths) {
+      const key = publicPathToR2Key(path);
+      const hash = plan.prevHashes?.[key];
+      if (hash) prevHashes[key] = hash;
+    }
+    const data: MirrorRenderBatchPayload = {
+      ...info,
+      origin,
+      d1Bookmark,
+      trackProgress,
+      chunkIndex,
+      paths,
+      prevHashes,
+      initialOffset: 0,
+    };
+    if (
+      preloadedSite &&
+      TEXT_ENCODER.encode(
+        JSON.stringify({ type: "mirror:render-batch", data: { ...data, preloadedSite } }),
+      ).length < 120_000
+    ) {
+      data.preloadedSite = preloadedSite;
+    }
+    return { body: { type: "mirror:render-batch", data } };
   });
-  if (trackProgress) {
-    await writeMirrorSyncProgress(mirror.bucket, {
-      status: "running",
-      total: plan.pathsToWrite.length,
-      completed: initialOffset,
-      written: initialWritten.length,
-      deleted: 0,
-      purged: 0,
-      startedAt,
-      updatedAt: new Date().toISOString(),
-      finishedAt: null,
-      durationMs: null,
-    }).catch(() => {});
+  if (taskJobId) {
+    await env.DB.prepare(
+      "UPDATE background_jobs SET total = ?, completed = 0 WHERE id = ? AND (? IS NULL OR generation = ?) AND status IN ('queued','running')",
+    )
+      .bind(total, taskJobId, taskGeneration ?? null, taskGeneration ?? null)
+      .run();
   }
-
-  const messages = chunks.map((chunkPaths, chunkIndex) => ({
-    body: {
-      type: "mirror:render-batch",
-      data: {
-        jobId,
-        origin,
-        chunkIndex,
-        totalChunks,
-        paths: chunkPaths,
-        totalPaths: plan.pathsToWrite.length,
-        initialOffset,
-        startedAt,
-        d1Bookmark: options?.d1Bookmark,
-        r2Cache,
-        trackProgress,
-      },
-    },
-  }));
-  await sendQueueMessages(queue.binding, messages);
-  return { queued: true, written: initialWritten.length, total: plan.pathsToWrite.length };
+  const planKey = mirrorJobPlanKey(jobId);
+  await writeMirrorJson(bucket, planKey, job);
+  try {
+    await enqueueChunks(queue.binding, messages, options.retryDelayMs ?? 150);
+  } catch (err) {
+    await bucket.delete(planKey);
+    const error = `Failed to enqueue background sync: ${err instanceof Error ? err.message : String(err)}`;
+    await finishMirrorTaskIfLive(env.DB, taskJobId, taskGeneration, "failed", { error });
+    throw AppError.raw("BAD_GATEWAY", 502, error);
+  }
+  return { queued: true, total, written: 0 };
 }
 
 export async function processMirrorRenderBatch(
@@ -175,133 +252,55 @@ export async function processMirrorRenderBatch(
 ): Promise<void> {
   const mirror = resolveMirrorBucket(env);
   if (!mirror) return;
-  const batchSize = resolveMirrorBatchSize(env);
-
-  if (Array.isArray(data.paths) && typeof data.chunkIndex === "number") {
-    const batchWritten = await renderBatchToR2(
-      mirror.bucket,
+  const { bucket } = mirror;
+  const { jobId, origin, chunkIndex, totalChunks, paths } = data;
+  const { taskJobId, taskGeneration, trackProgress } = data;
+  await assertWorkerAssetsFresh(data.expectedAssetsHash);
+  if (await isMirrorTaskSuperseded(env.DB, taskJobId, taskGeneration)) return;
+  if (chunkIndex === undefined || !totalChunks || !paths) {
+    return processLegacyBatch(bucket, env, data);
+  }
+  const { writtenKeys, unchangedKeys, failedKeys, goneKeys, hashes, depEntries } =
+    await renderBatchToR2Detailed(
+      bucket,
       env,
-      data.origin,
-      data.paths,
+      origin,
+      paths,
       data.d1Bookmark,
       data.r2Cache,
+      data.preloadedSite,
+      data.prevHashes,
+      data,
     );
-    const receipt: MirrorChunkReceipt = {
-      chunkIndex: data.chunkIndex,
-      writtenKeys: batchWritten,
-      processed: data.paths.length,
-    };
-    await mirror.bucket.put(
-      mirrorJobChunkKey(data.jobId, data.chunkIndex),
-      JSON.stringify(receipt),
-      {
-        httpMetadata: { contentType: "application/json", cacheControl: "no-store" },
-      },
-    );
-
-    const receiptKeys = await listR2KeysByPrefix(mirror.bucket, mirrorJobChunkPrefix(data.jobId));
-    const doneChunks = receiptKeys.length;
-    const totalChunks = Math.max(1, data.totalChunks ?? 1);
-
-    if (data.trackProgress && doneChunks < totalChunks) {
-      const totalPaths = data.totalPaths ?? totalChunks * batchSize;
-      const initialOffset = data.initialOffset ?? 0;
-      const completed = Math.min(totalPaths, initialOffset + doneChunks * batchSize);
-      await writeMirrorSyncProgressIfAdvancing(mirror.bucket, {
-        status: "running",
-        total: totalPaths,
-        completed,
-        written: completed,
-        deleted: 0,
-        purged: 0,
-        startedAt: data.startedAt ?? new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        finishedAt: null,
-        durationMs: null,
-      }).catch(() => {});
-    }
-
-    if (doneChunks >= totalChunks) {
-      const lockKey = mirrorJobFinalizeLockKey(data.jobId);
-      const claimed = await mirror.bucket.put(lockKey, "1", {
-        httpMetadata: { contentType: "text/plain", cacheControl: "no-store" },
-        onlyIf: { etagDoesNotMatch: "*" },
-      });
-      if (claimed !== null) {
-        try {
-          await processMirrorFinalize(env, {
-            jobId: data.jobId,
-            origin: data.origin,
-            trackProgress: data.trackProgress,
-          });
-        } catch (err) {
-          await mirror.bucket.delete(lockKey).catch(() => {});
-          throw err;
-        }
-      }
+  if (await isMirrorTaskSuperseded(env.DB, taskJobId, taskGeneration)) return;
+  const receipt: MirrorChunkReceipt = {
+    chunkIndex,
+    processed: paths.length,
+    writtenKeys,
+    unchangedKeys: unchangedKeys.length ? unchangedKeys : undefined,
+    failedKeys: failedKeys.length ? failedKeys : undefined,
+    goneKeys: goneKeys?.length ? goneKeys : undefined,
+    hashes: Object.keys(hashes).length ? hashes : undefined,
+    depEntries: depEntries.length ? depEntries : undefined,
+  };
+  await writeMirrorJson(bucket, mirrorJobChunkKey(jobId, chunkIndex), receipt);
+  const done = (await listR2KeysByPrefix(bucket, mirrorJobChunkPrefix(jobId))).length;
+  if (done < totalChunks) {
+    const step = Math.ceil(totalChunks / 4);
+    if (taskJobId && (done % step === 0 || done === totalChunks - 1)) {
+      const size = resolveMirrorBatchSize(env);
+      const total = data.totalPaths ?? totalChunks * size;
+      const completed = Math.min(total - 1, (data.initialOffset ?? 0) + done * size);
+      await setMirrorChunkProgressIdempotent(env.DB, taskJobId, taskGeneration, completed, total);
     }
     return;
   }
-
-  // Legacy sequential offset payload compatibility
-  const queue = resolveTaskQueue(env);
-  if (!queue) return;
-  const planKey = mirrorJobPlanKey(data.jobId);
-  const obj = await mirror.bucket.get(planKey);
-  if (!obj) return;
-  const plan = JSON.parse(await obj.text()) as MirrorJobPlan;
-
-  const offset = Math.max(0, data.offset ?? 0);
-  const batchPaths = plan.pathsToWrite.slice(offset, offset + batchSize);
-  const batchWritten = await renderBatchToR2(
-    mirror.bucket,
-    env,
-    data.origin,
-    batchPaths,
-    data.d1Bookmark,
-    plan.r2Cache,
-  );
-  plan.writtenKeys.push(...batchWritten);
-
-  await mirror.bucket.put(planKey, JSON.stringify(plan), {
-    httpMetadata: { contentType: "application/json", cacheControl: "no-store" },
-  });
-
-  const nextOffset = offset + batchPaths.length;
-  if (data.trackProgress) {
-    await writeMirrorSyncProgress(mirror.bucket, {
-      status: "running",
-      total: plan.pathsToWrite.length,
-      completed: Math.min(nextOffset, plan.pathsToWrite.length),
-      written: plan.writtenKeys.length,
-      deleted: 0,
-      purged: 0,
-      startedAt: plan.startedAt,
-      updatedAt: new Date().toISOString(),
-      finishedAt: null,
-      durationMs: null,
-    }).catch(() => {});
-  }
-
-  if (nextOffset < plan.pathsToWrite.length) {
-    await queue.binding.send({
-      type: "mirror:render-batch",
-      data: {
-        jobId: data.jobId,
-        origin: data.origin,
-        offset: nextOffset,
-        d1Bookmark: data.d1Bookmark,
-        trackProgress: data.trackProgress,
-      },
-    });
-  } else {
-    await queue.binding.send({
-      type: "mirror:finalize",
-      data: {
-        jobId: data.jobId,
-        origin: data.origin,
-        trackProgress: data.trackProgress,
-      },
-    });
+  const lock = mirrorJobFinalizeLockKey(jobId);
+  if (!(await claimFinalizeLock(bucket, lock))) return;
+  try {
+    await processMirrorFinalize(env, { jobId, origin, trackProgress, taskJobId, taskGeneration });
+  } catch (err) {
+    await bucket.delete(lock);
+    throw err;
   }
 }

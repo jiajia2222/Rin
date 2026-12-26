@@ -1,19 +1,25 @@
 export const r2MirrorAdmin = {
   adminSettings: {
-    mirrorBannerTitle: "建議首次產生靜態頁面快取",
-    mirrorBannerDesc:
-      "偵測到已綁定靜態頁面快取儲存桶（{{name}}），但尚未產生靜態 HTML 快取。點擊下方按鈕完成首次產生後，後續發布與編輯會自動增量更新。",
-    mirrorStaleTitle: "靜態頁面快取待重新整理",
-    mirrorStaleBadge: "待重新整理",
-    mirrorStaleDesc:
-      "主題、站點設定或模組等全站級變動已儲存，但尚未同步到 R2 靜態頁面快取。你可以先完成所有調整，再一次性全量重新整理。",
     mirrorRebuildNow: "立即重新整理靜態快取",
-    mirrorRebuildRequiredToast:
-      "變動已儲存。全站級變更不會自動全量重建，完成全部調整後請點擊右下角提示中的「立即重新整理靜態快取」。",
+    mirrorTaskFull: "全量重新整理靜態快取",
+    mirrorTaskEntryHot: "即時重新整理文章與首頁快取",
+    mirrorTaskEntryTail: "合併重新整理歸檔與訂閱快取",
+    mirrorTaskDeps: "重新整理受影響的靜態頁面",
+    mirrorTaskPlugin: "重新整理外掛靜態快取",
+    mirrorNoticeInitTitle: "R2 靜態快取正在初始化",
+    mirrorNoticeInitDesc: "首次建置完成前，經由 R2 Mirror 託管的公開頁面可能會暫時回傳 404。",
+    mirrorNoticeSyncNow: "立即同步",
+    mirrorNoticeScheduledFullTitle: "已排程全站靜態快取重新整理",
+    mirrorNoticeScheduledDesc:
+      "最近的變更會在靜默視窗結束後自動同步，也可點擊立即重新整理馬上生效。",
+    mirrorNoticeRunNow: "立即重新整理",
+    mirrorNoticeStaleTitle: "靜態頁面快取待重新整理",
+    mirrorNoticeStaleDesc:
+      "上次快取同步未完成或存在待生效的全站變更，建議立即重新整理以保持 R2 頁面一致。",
     mirrorSection: "靜態頁面加速",
     r2CacheSection: "靜態快取策略",
     r2CacheSectionDesc:
-      "設定靜態 HTML 頁面與媒體物件的 Cache-Control 回應標頭。HTML 頁面預設不設定 max-age（no-cache），儲存後將標記靜態快取為待重新整理，請依需要點擊「立即重新整理靜態快取」使新標頭生效。",
+      "設定靜態 HTML 頁面與媒體物件的 Cache-Control 回應標頭。HTML 頁面預設不設定 max-age（no-cache），儲存後會自動排程在後台重新整理靜態快取。",
     r2CacheHtmlTitle: "HTML 頁面",
     r2CacheHtmlDesc: "文章、頁面、首頁、歸檔與標籤頁（預設 no-cache，不設定 max-age）",
     r2CacheFeedsTitle: "訂閱與網站地圖",
@@ -33,9 +39,9 @@ export const r2MirrorAdmin = {
     r2CacheCustomHeader: "自訂 Cache-Control 值",
     r2CachePreview: "生效回應標頭",
     mirrorSectionDesc:
-      "將公開頁面預渲染為靜態 HTML 存入 Cloudflare R2，實現靜態站級存取速度。發布、編輯與評論時會自動增量更新對應頁面；主題切換、站點設定、模組開關或批次匯入等全站級變更會標記快取為待重新整理，完成全部調整後可一鍵全量重建。",
+      "將公開頁面預渲染為靜態 HTML 存入 Cloudflare R2，實現靜態站級存取速度。發布與編輯文章會立即重新整理正文與首頁並自動合併重新整理歸檔頁；主題或站點設定等全站級變動會自動在後台防抖全量重新整理，亦可隨時點擊立即重新整理。",
     mirrorSyncedPages: "已快取 {{count}} 個靜態頁面",
-    mirrorSyncNow: "立即產生靜態快取",
+    mirrorLastSynced: "更新於 {{time}}",
     mirrorRebuild: "重新全量產生",
     mirrorSyncing: "正在產生...",
     mirrorSynced: "靜態頁面快取已更新：寫入 {{written}} 個檔案，耗時 {{durationMs}} ms。",

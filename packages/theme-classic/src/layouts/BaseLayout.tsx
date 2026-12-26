@@ -29,6 +29,16 @@ interface Props {
   children?: SsrNode;
 }
 
+type SiteFaviconVariants = {
+  sm?: string;
+  md?: string;
+  apple?: string;
+};
+
+type SiteWithFaviconVariants = ThemeSiteViewModel & {
+  siteFaviconVariants?: SiteFaviconVariants;
+};
+
 function inferFaviconMimeType(href: string): string | undefined {
   const clean = href.split(/[?#]/, 1)[0]?.toLowerCase() ?? "";
   if (clean.endsWith(".webp")) return "image/webp";
@@ -60,6 +70,15 @@ export function BaseLayout({
     rawBehavior === "static" || rawBehavior === "reveal" ? rawBehavior : "fixed";
   const rssHref = buildLocalizedPath("/rss.xml", site.locale, site.defaultLocale);
   const faviconHref = site.siteFavicon?.trim() || "";
+  const isSvgFavicon = Boolean(faviconHref) && /\.svg(?:$|[?#])/i.test(faviconHref);
+  const faviconVariants = !isSvgFavicon
+    ? (site as SiteWithFaviconVariants).siteFaviconVariants
+    : undefined;
+  const faviconSm = faviconVariants?.sm?.trim() || "";
+  const faviconMd = faviconVariants?.md?.trim() || "";
+  const faviconApple = faviconVariants?.apple?.trim() || "";
+  const hasFaviconVariants = Boolean(faviconSm || faviconMd || faviconApple);
+  const appleTouchHref = faviconApple || faviconHref;
   const canonicalUrl = `${render.origin}${render.pathname}`;
   const resolvedOgImage = ogImage
     ? ogImage.startsWith("http://") || ogImage.startsWith("https://")
@@ -69,7 +88,7 @@ export function BaseLayout({
 
   const paletteCss =
     palette.theme !== "#fc466b"
-      ? `html.theme-classic { --classic-theme: ${palette.theme}; --classic-theme-rgb: ${palette.themeRgb}; --classic-theme-hover: ${palette.hover}; --classic-theme-active: ${palette.active}; --rin-accent: ${palette.theme}; }`
+      ? `html.theme-classic { --classic-theme: ${palette.theme}; --classic-theme-rgb: ${palette.themeRgb}; --classic-theme-hover: ${palette.hover}; --classic-theme-active: ${palette.active}; --rin-accent-text: ${palette.text}; --rin-accent-solid: ${palette.solid}; --rin-accent: ${palette.solid}; --rin-accent-foreground: ${palette.solidForeground}; } html.theme-classic.dark, html.theme-classic[data-color-mode="dark"] { --classic-theme: ${palette.darkSolid}; --classic-theme-rgb: ${palette.darkThemeRgb}; --classic-theme-hover: ${palette.darkHover}; --classic-theme-active: ${palette.darkActive}; --rin-accent-text: ${palette.darkText}; --rin-accent-solid: ${palette.darkSolid}; --rin-accent: ${palette.darkSolid}; --rin-accent-foreground: ${palette.darkSolidForeground}; }`
       : "";
 
   const hasSidebarLeft = Boolean(render.pageSidebarLeft);
@@ -117,11 +136,37 @@ export function BaseLayout({
       class="theme-classic"
       data-color-mode="light"
       data-color-preference="auto"
+      data-header-behavior={headerBehavior}
     >
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        {faviconHref ? (
+        {hasFaviconVariants ? (
+          <>
+            {faviconSm ? (
+              <link
+                rel="icon"
+                href={faviconSm}
+                sizes="32x32"
+                type={inferFaviconMimeType(faviconSm)}
+              />
+            ) : null}
+            {faviconMd ? (
+              <link
+                rel="icon"
+                href={faviconMd}
+                sizes="64x64"
+                type={inferFaviconMimeType(faviconMd)}
+              />
+            ) : null}
+            {!faviconSm && !faviconMd && faviconHref ? (
+              <link rel="icon" href={faviconHref} type={inferFaviconMimeType(faviconHref)} />
+            ) : null}
+            {appleTouchHref ? (
+              <link rel="apple-touch-icon" href={appleTouchHref} sizes="180x180" />
+            ) : null}
+          </>
+        ) : faviconHref ? (
           <>
             <link rel="icon" href={faviconHref} type={inferFaviconMimeType(faviconHref)} />
             <link rel="apple-touch-icon" href={faviconHref} />

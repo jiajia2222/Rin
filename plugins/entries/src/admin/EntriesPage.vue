@@ -1,28 +1,105 @@
 <script setup lang="ts">
-import { useCachedList } from "@openrin/admin-runtime";
-import { AdminBatchBar, AdminBatchControls, AdminListState } from "@openrin/admin-ui";
-import type { AdminEntryListItemDTO } from "@openrin/blog-core/contracts";
-import { RinButton, RinColumn, RinRow } from "@openrin/ui";
-import { Archive, FilePlus2, Languages, Send, Trash2 } from "lucide-vue-next";
-import { onMounted } from "vue";
-import { RouterLink } from "vue-router";
+import {
+  AdminBatchBar,
+  AdminBatchControls,
+  AdminListState,
+  AdminPagination,
+} from "@openrin/admin-ui";
+import { useAdminPaginatedList } from "@openrin/blog-admin";
+import {
+  ADMIN_ENTRY_SORTS,
+  type AdminEntryListItemDTO,
+  type AdminEntrySort,
+  type EntryType,
+} from "@openrin/blog-core/contracts";
+import {
+  RinButton,
+  RinColumn,
+  RinDropdownMenu,
+  RinRow,
+  RinSegmented,
+  RinSelect,
+  type RinSelectOption,
+} from "@openrin/ui";
+import {
+  Archive,
+  FilePlus2,
+  Languages,
+  MoreHorizontal,
+  Pin,
+  PinOff,
+  Send,
+  Trash2,
+} from "lucide-vue-next";
+import { computed, defineAsyncComponent, onMounted, ref, watch } from "vue";
 import { entriesApi } from "./api.ts";
 import BatchTranslateBanner from "./BatchTranslateBanner.vue";
-import BatchTranslateDialog from "./BatchTranslateDialog.vue";
 import EntryListRow from "./EntryListRow.vue";
 import StaleRendersBanner from "./StaleRendersBanner.vue";
 import { useEntriesBatchActions } from "./use-entries-batch-actions.ts";
 
+const BatchTranslateDialog = defineAsyncComponent(() => import("./BatchTranslateDialog.vue"));
+
+const ENTRIES_PAGE_SIZE = 20;
+const ENTRIES_SORT_STORAGE_KEY = "rin.admin.entries.sort";
+
+function loadInitialSort(): AdminEntrySort {
+  try {
+    const raw = window.localStorage.getItem(ENTRIES_SORT_STORAGE_KEY);
+    if (raw && (ADMIN_ENTRY_SORTS as readonly string[]).includes(raw)) {
+      return raw as AdminEntrySort;
+    }
+  } catch {
+    // ignore storage access errors in restricted browsing contexts
+  }
+  return "updated";
+}
+
+function persistSort(sort: AdminEntrySort): void {
+  try {
+    window.localStorage.setItem(ENTRIES_SORT_STORAGE_KEY, sort);
+  } catch {
+    // ignore storage access errors in restricted browsing contexts
+  }
+}
+
+const typeFilter = ref<"all" | EntryType>("all");
+const sortBy = ref<AdminEntrySort>(loadInitialSort());
+const activeType = computed<EntryType | undefined>(() =>
+  typeFilter.value === "all" ? undefined : typeFilter.value,
+);
+const typeFilterOptions = computed(() => [
+  { value: "all", label: t("adminEntries.filterAll") },
+  { value: "post", label: t("adminEntries.filterPosts") },
+  { value: "page", label: t("adminEntries.filterPages") },
+]);
+const sortOptions = computed<RinSelectOption[]>(() => [
+  { value: "updated", label: t("adminEntries.sortUpdated") },
+  { value: "created", label: t("adminEntries.sortCreated") },
+  { value: "published", label: t("adminEntries.sortPublished") },
+]);
+
+let clearSelection: () => void = () => {};
 const {
+  page,
+  total,
   items,
   loading,
   hasLoaded,
   load: loadEntries,
   optimisticRemove,
-} = useCachedList<AdminEntryListItemDTO>({
-  peek: () => entriesApi.peekAdminEntries(undefined)?.items,
-  fetch: async (force) => (await entriesApi.listAdminEntries(undefined, force)).items,
+  goToPage,
+  handleAfterShrink: handleAfterDelete,
+} = useAdminPaginatedList<AdminEntryListItemDTO>({
+  pageSize: ENTRIES_PAGE_SIZE,
+  peek: (limit, offset) =>
+    entriesApi.peekAdminEntries(activeType.value, limit, offset, sortBy.value),
+  fetch: (limit, offset, force) =>
+    entriesApi.listAdminEntries(activeType.value, force, limit, offset, sortBy.value),
   errorMessage: () => t("adminEntries.loadFailed"),
+  onPageChange: () => clearSelection(),
+  hydrateOnPageChange: true,
+  refillForce: true,
 });
 
 const {
@@ -40,6 +117,9 @@ const {
   translatePercent,
   canBatchPublish,
   canBatchUnpublish,
+  canBatchPin,
+  canBatchUnpin,
+  batchMoreMenuItems,
   handleBatchTranslateStarted,
   cancelTranslation,
   runBatchEntries,
@@ -47,7 +127,23 @@ const {
   getEntryMenuItems,
   loadTranslateMeta,
   openTranslateDialog,
-} = useEntriesBatchActions({ items, loadEntries, optimisticRemove });
+} = useEntriesBatchActions({
+  items,
+  loadEntries,
+  optimisticRemove,
+  onAfterDelete: handleAfterDelete,
+});
+clearSelection = batch.clearSelection;
+
+watch(sortBy, (nextSort) => {
+  persistSort(nextSort);
+});
+
+watch([typeFilter, sortBy], () => {
+  clearSelection();
+  if (page.value !== 1) void goToPage(1);
+  else void loadEntries(true);
+});
 
 onMounted(() => {
   void loadEntries();
@@ -59,6 +155,21 @@ onMounted(() => {
   <RinColumn :gap="5" :class="{ 'admin-has-batch-bar': batch.hasSelection.value }">
     <RinRow :gap="3" align="center" justify="between" wrap>
       <RinRow :gap="2" align="center" wrap>
+        <RinSegmented
+          role="group"
+          :aria-label="t('adminEditor.typeLabel')"
+          :model-value="typeFilter"
+          :options="typeFilterOptions"
+          @update:model-value="typeFilter = $event as 'all' | EntryType"
+        />
+        <label class="sr-only" for="entries-sort">{{ t("adminEntries.sortLabel") }}</label>
+        <RinSelect
+          id="entries-sort"
+          :model-value="sortBy"
+          :options="sortOptions"
+          size="sm"
+          @update:model-value="sortBy = $event as AdminEntrySort"
+        />
         <AdminBatchControls
           :selecting="batch.selecting.value"
           :total="items.length"
@@ -90,11 +201,16 @@ onMounted(() => {
         </RinButton>
       </RinRow>
 
-      <RouterLink to="/entries/new">
-        <RinButton size="sm">
-          <FilePlus2 :size="14" />
-          <span>{{ t("adminEntries.newPost") }}</span>
-        </RinButton>
+      <RouterLink
+        :to="typeFilter === 'page' ? '/entries/new?type=page' : '/entries/new'"
+        class="rin-button"
+        data-variant="primary"
+        data-size="sm"
+      >
+        <FilePlus2 :size="14" />
+        <span>{{
+          typeFilter === "page" ? t("adminEntries.newPage") : t("adminEntries.newPost")
+        }}</span>
       </RouterLink>
     </RinRow>
 
@@ -113,7 +229,9 @@ onMounted(() => {
       :loading="loading"
       :has-loaded="hasLoaded"
       :empty="items.length === 0"
-      :empty-title="t('adminEntries.emptyPosts')"
+      :empty-title="
+        typeFilter === 'page' ? t('adminEntries.emptyPages') : t('adminEntries.emptyPosts')
+      "
       layout="list-card"
     >
       <EntryListRow
@@ -129,7 +247,16 @@ onMounted(() => {
       />
     </AdminListState>
 
+    <AdminPagination
+      :page="page"
+      :page-size="ENTRIES_PAGE_SIZE"
+      :total="total"
+      :loading="loading"
+      @change="void goToPage($event)"
+    />
+
     <BatchTranslateDialog
+      v-if="translateDialogOpen"
       v-model:open="translateDialogOpen"
       :entries="items"
       :scoped-entries="scopedTranslateEntries"
@@ -169,6 +296,28 @@ onMounted(() => {
           <span>{{ t("adminEntries.batchUnpublish") }}</span>
         </RinButton>
         <RinButton
+          v-if="canBatchPin"
+          type="button"
+          variant="secondary"
+          size="sm"
+          :disabled="batch.effectiveBusy.value"
+          @click="void runBatchEntries('pin')"
+        >
+          <Pin :size="14" />
+          <span>{{ t("adminEntries.batchPin") }}</span>
+        </RinButton>
+        <RinButton
+          v-if="canBatchUnpin"
+          type="button"
+          variant="secondary"
+          size="sm"
+          :disabled="batch.effectiveBusy.value"
+          @click="void runBatchEntries('unpin')"
+        >
+          <PinOff :size="14" />
+          <span>{{ t("adminEntries.batchUnpin") }}</span>
+        </RinButton>
+        <RinButton
           type="button"
           variant="secondary"
           size="sm"
@@ -178,6 +327,24 @@ onMounted(() => {
           <Languages :size="14" />
           <span>{{ t("adminEntries.batchTranslateSelected") }}</span>
         </RinButton>
+        <RinDropdownMenu
+          v-if="batchMoreMenuItems.length > 0"
+          :items="batchMoreMenuItems"
+          align="end"
+          :aria-label="t('common.moreActions')"
+        >
+          <template #trigger>
+            <RinButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              :disabled="batch.effectiveBusy.value"
+            >
+              <MoreHorizontal :size="14" />
+              <span>{{ t("adminEntries.batchMore") }}</span>
+            </RinButton>
+          </template>
+        </RinDropdownMenu>
         <RinButton
           type="button"
           variant="danger"

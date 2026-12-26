@@ -2,8 +2,8 @@
 import { copyWithToast, useAdminI18n } from "@openrin/admin-runtime";
 import type { MediaAssetDTO } from "@openrin/contracts";
 import {
-  RinBadge,
   RinButton,
+  RinCode,
   RinColumn,
   RinDialog,
   RinEmptyState,
@@ -12,6 +12,7 @@ import {
 } from "@openrin/ui";
 import { Copy, ExternalLink, Layers } from "lucide-vue-next";
 import { computed } from "vue";
+import { formatBytes } from "./media-formatters.ts";
 
 const props = defineProps<{
   open: boolean;
@@ -27,12 +28,6 @@ const emit = defineEmits<{
 const { t } = useAdminI18n();
 
 const variants = computed(() => props.asset?.variants ?? []);
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 function formatSavings(variantBytes: number): string {
   const orig = props.asset?.sizeBytes ?? 0;
@@ -63,7 +58,9 @@ function openExternal(url: string) {
     <RinColumn v-if="props.asset" :gap="4">
       <RinRow :gap="2" align="center" justify="between" wrap>
         <RinRow :gap="2" align="center" wrap>
-          <RinBadge tone="muted">{{ t("adminMedia.originalLabel") }}</RinBadge>
+          <span class="rin-text" data-size="xs" data-weight="semibold" data-tone="muted">
+            {{ t("adminMedia.originalLabel") }}
+          </span>
           <span v-if="props.asset.width && props.asset.height" class="rin-text" data-size="xs">
             {{ props.asset.width }} × {{ props.asset.height }}
           </span>
@@ -85,6 +82,7 @@ function openExternal(url: string) {
             variant="ghost"
             size="sm"
             :title="t('common.openInNewTab')"
+            :aria-label="t('common.openInNewTab')"
             @click="openExternal(props.asset.url)"
           >
             <ExternalLink :size="14" />
@@ -107,13 +105,19 @@ function openExternal(url: string) {
           />
           <RinColumn :gap="1" style="flex: 1 1 0%; min-width: 0;">
             <RinRow :gap="2" align="center" wrap>
-              <RinBadge tone="accent">{{ v.preset.toUpperCase() }}</RinBadge>
+              <RinCode :code="v.preset.toUpperCase()" variant="chip" />
               <span class="rin-text" data-size="sm" data-weight="medium">
                 {{ v.width }} × {{ v.height }}
               </span>
-              <RinBadge v-if="formatSavings(v.sizeBytes)" tone="success">
+              <span
+                v-if="formatSavings(v.sizeBytes)"
+                class="rin-text"
+                data-size="xs"
+                data-weight="medium"
+                style="color: color-mix(in srgb, var(--rin-success) 75%, var(--rin-text)); font-variant-numeric: tabular-nums;"
+              >
                 {{ formatSavings(v.sizeBytes) }}
-              </RinBadge>
+              </span>
             </RinRow>
             <span class="rin-text" data-size="xs" data-tone="muted">
               {{ v.mimeType }} · {{ formatBytes(v.sizeBytes) }}
@@ -124,6 +128,7 @@ function openExternal(url: string) {
               variant="ghost"
               size="sm"
               :title="t('adminMedia.copyVariantUrl')"
+              :aria-label="t('adminMedia.copyVariantUrl')"
               @click="copyUrl(v.url)"
             >
               <Copy :size="14" />
@@ -132,6 +137,7 @@ function openExternal(url: string) {
               variant="ghost"
               size="sm"
               :title="t('common.openInNewTab')"
+              :aria-label="t('common.openInNewTab')"
               @click="openExternal(v.url)"
             >
               <ExternalLink :size="14" />

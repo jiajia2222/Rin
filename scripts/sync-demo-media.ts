@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { encodeBlurHash } from "@openrin/ui/blurhash";
 import { findDemoContentDir } from "./lib-demo-content.ts";
 
 export { findDemoContentDir };
@@ -18,6 +19,7 @@ interface ManifestImageSpec {
 interface UploadedMediaEntry {
   archivePath: string;
   sha256: string;
+  blurhash?: string;
   variants?: Array<{ preset: string }>;
 }
 
@@ -43,62 +45,141 @@ function createWebpVariant(
   quality: number,
 ): { bytes: Uint8Array; width: number; height: number } | null {
   if (tool === "magick" || tool === "convert") {
-    const proc = Bun.spawnSync([
-      tool,
-      srcPath,
-      "-resize",
-      `${maxWidth}x>`,
-      "-quality",
-      String(quality),
-      outPath,
-    ]);
-    if (proc.exitCode !== 0) return null;
+    const proc = Bun.spawnSync(
+      [tool, `${srcPath}[0]`, "-resize", `${maxWidth}x>`, "-quality", String(quality), outPath],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    if (proc.exitCode !== 0) {
+      console.error(
+        `[sync-demo-media] ${tool} failed for ${srcPath} -> ${outPath} (exit ${proc.exitCode}): ${proc.stderr.toString().trim()}`,
+      );
+      return null;
+    }
     const identTool = tool === "magick" ? ["magick", "identify"] : ["identify"];
-    const ident = Bun.spawnSync([...identTool, "-format", "%w %h", outPath]);
+    const ident = Bun.spawnSync([...identTool, "-format", "%w %h", `${outPath}[0]`], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const [wRaw, hRaw] = ident.stdout.toString().trim().split(/\s+/);
     const width = Number(wRaw);
     const height = Number(hRaw);
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      console.error(
+        `[sync-demo-media] identify failed for ${outPath} (exit ${ident.exitCode}): ${ident.stderr.toString().trim()}`,
+      );
       return null;
     }
     return { bytes: new Uint8Array(readFileSync(outPath)), width, height };
   }
 
-  const ff = Bun.spawnSync([
-    "ffmpeg",
-    "-y",
-    "-loglevel",
-    "error",
-    "-i",
-    srcPath,
-    "-vf",
-    `scale='min(${maxWidth},iw)':-2`,
-    "-c:v",
-    "libwebp",
-    "-quality",
-    String(quality),
-    outPath,
-  ]);
-  if (ff.exitCode !== 0) return null;
-  const probe = Bun.spawnSync([
-    "ffprobe",
-    "-v",
-    "error",
-    "-select_streams",
-    "v:0",
-    "-show_entries",
-    "stream=width,height",
-    "-of",
-    "csv=s=x:p=0",
-    outPath,
-  ]);
+  const ff = Bun.spawnSync(
+    [
+      "ffmpeg",
+      "-y",
+      "-loglevel",
+      "error",
+      "-i",
+      srcPath,
+      "-vf",
+      `scale='min(${maxWidth},iw)':-2`,
+      "-c:v",
+      "libwebp",
+      "-quality",
+      String(quality),
+      outPath,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  if (ff.exitCode !== 0) {
+    console.error(
+      `[sync-demo-media] ffmpeg failed for ${srcPath} -> ${outPath} (exit ${ff.exitCode}): ${ff.stderr.toString().trim()}`,
+    );
+    return null;
+  }
+  const probe = Bun.spawnSync(
+    [
+      "ffprobe",
+      "-v",
+      "error",
+      "-select_streams",
+      "v:0",
+      "-show_entries",
+      "stream=width,height",
+      "-of",
+      "csv=s=x:p=0",
+      outPath,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
   const [wRaw, hRaw] = probe.stdout.toString().trim().split("x");
   const width = Number(wRaw);
   const height = Number(hRaw);
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    console.error(
+      `[sync-demo-media] ffprobe failed for ${outPath} (exit ${probe.exitCode}): ${probe.stderr.toString().trim()}`,
+    );
     return null;
   }
   return { bytes: new Uint8Array(readFileSync(outPath)), width, height };
+}
+
+const BLURHASH_WIDTH = 32;
+const BLURHASH_HEIGHT = 24;
+
+function computeImageBlurHash(
+  tool: "magick" | "convert" | "ffmpeg",
+  srcPath: string,
+): string | null {
+  const expectedLen = BLURHASH_WIDTH * BLURHASH_HEIGHT * 4;
+  const cmd =
+    tool === "magick" || tool === "convert"
+      ? [
+          tool,
+          `${srcPath}[0]`,
+          "-resize",
+          `${BLURHASH_WIDTH}x${BLURHASH_HEIGHT}!`,
+          "-alpha",
+          "on",
+          "-depth",
+          "8",
+          "rgba:-",
+        ]
+      : [
+          "ffmpeg",
+          "-y",
+          "-loglevel",
+          "error",
+          "-i",
+          srcPath,
+          "-vf",
+          `scale=${BLURHASH_WIDTH}:${BLURHASH_HEIGHT}`,
+          "-frames:v",
+          "1",
+          "-f",
+          "rawvideo",
+          "-pix_fmt",
+          "rgba",
+          "-",
+        ];
+  const proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+  if (proc.exitCode !== 0 || proc.stdout.byteLength !== expectedLen) {
+    console.error(
+      `[sync-demo-media] BlurHash decode failed for ${srcPath} (exit ${proc.exitCode}, bytes=${proc.stdout.byteLength}/${expectedLen}): ${proc.stderr.toString().trim()}`,
+    );
+    return null;
+  }
+  try {
+    return encodeBlurHash(
+      new Uint8ClampedArray(proc.stdout.buffer, proc.stdout.byteOffset, expectedLen),
+      BLURHASH_WIDTH,
+      BLURHASH_HEIGHT,
+      4,
+      3,
+    );
+  } catch (err) {
+    console.error(`[sync-demo-media] encodeBlurHash failed for ${srcPath}:`, err);
+    return null;
+  }
 }
 
 async function fetchWithRetry(url: string, init?: RequestInit, retries = 5): Promise<Response> {
@@ -189,11 +270,13 @@ async function main() {
       a.localeCompare(b),
     )) {
       const existing = uploaded[archivePath];
+      const hasBlurhash = Boolean(existing?.blurhash);
       if (
         existing &&
         existing.sha256 === spec.sha256 &&
         Array.isArray(existing.variants) &&
-        existing.variants.length > 0
+        existing.variants.length > 0 &&
+        (!tool || hasBlurhash)
       ) {
         skippedCount += 1;
         continue;
@@ -216,6 +299,10 @@ async function main() {
       );
 
       if (tool) {
+        const blurhash = computeImageBlurHash(tool, absFile);
+        if (blurhash) {
+          form.append("blurhash", blurhash);
+        }
         for (const presetSpec of VARIANT_PRESETS) {
           if (presetSpec.preset === "lg" && spec.width <= 1000) continue;
           const outFile = join(

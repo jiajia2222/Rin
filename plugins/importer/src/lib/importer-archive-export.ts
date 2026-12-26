@@ -1,266 +1,245 @@
 import { Buffer } from "node:buffer";
-import type { EntryStatus, EntryType } from "@openrin/blog-core/contracts";
-import { SETTING_KEYS } from "@openrin/core";
-import { chunkArray, type RinDatabase, type TableRow } from "@openrin/db";
+import { isMissingTableError, SETTING_KEYS } from "@openrin/core";
+import { batchInChunks, type RinDatabase, sql, type TableRow } from "@openrin/db";
 import type { ServerEnv } from "@openrin/server";
-import { resolveImageMimeAndExt } from "@openrin/server/image-mime";
-import { DEFAULT_STORAGE_S3, type StoredStorageConfig } from "@openrin/server/settings-store";
 import { safeJsonParse } from "@openrin/server/utils";
 import {
   buildFeedMarkdownFile,
+  buildMomentMarkdownFile,
   createRinArchiveZipStream,
-  extractImageUrlsFromText,
-  extractInlineDataImagesToRelative,
   type RinArchiveComment,
+  type RinArchiveMoment,
+  type RinArchiveStreamWriter,
 } from "./archive.ts";
 import { allocateUniqueFolderName } from "./archive-yaml.ts";
-import {
-  type ExportMediaAsset,
-  fetchImagesConcurrently,
-  rewriteExportUrls,
-} from "./importer-archive-export-media.ts";
-import { exportArchiveMoments } from "./importer-archive-export-moments.ts";
+import { createImageExporter } from "./importer-archive-media.ts";
 
-export async function exportRinArchiveStream(
-  db: RinDatabase,
-  env: ServerEnv["Bindings"],
-): Promise<ReadableStream<Uint8Array>> {
-  const [
-    entryBatchRes,
-    tagBatchRes,
-    commentBatchRes,
-    friendBatchRes,
-    userBatchRes,
-    mediaBatchRes,
-    s3SettingRes,
-  ] = await db.batch([
-    db.prepare("SELECT * FROM entries ORDER BY id ASC"),
-    db.prepare(
-      "SELECT et.entry_id, t.name FROM entry_tags et INNER JOIN tags t ON et.tag_id = t.id",
-    ),
-    db.prepare("SELECT * FROM comments ORDER BY id ASC"),
-    db.prepare("SELECT * FROM friends ORDER BY sort_order ASC, id ASC"),
+async function optionalRows<T>(statement: D1PreparedStatement): Promise<T[]> {
+  try {
+    return (await statement.all<T>()).results ?? [];
+  } catch (error) {
+    if (isMissingTableError(error)) return [];
+    throw error;
+  }
+}
+
+async function readExportData(db: RinDatabase) {
+  const required = [
     db.prepare("SELECT id, username, display_name FROM users"),
-    db.prepare("SELECT id, key, url, mime_type, storage_backend FROM media_assets"),
     db
       .prepare("SELECT value_json FROM site_settings WHERE key = ? LIMIT 1")
       .bind(SETTING_KEYS.STORAGE_S3),
-  ]);
+  ];
+  const optional = [
+    db.prepare("SELECT * FROM entries ORDER BY id"),
+    db.prepare("SELECT et.entry_id, t.name FROM entry_tags et JOIN tags t ON et.tag_id = t.id"),
+    db.prepare("SELECT * FROM comments ORDER BY id"),
+    db.prepare("SELECT * FROM friends ORDER BY sort_order, id"),
+    db.prepare("SELECT key, url, mime_type, storage_backend FROM media_assets"),
+  ];
 
-  const entryRows = (entryBatchRes?.results ?? []) as TableRow<"entries">[];
-  const tagJoinRows = (tagBatchRes?.results ?? []) as Array<{ entry_id: number; name: string }>;
-  const commentRows = (commentBatchRes?.results ?? []) as TableRow<"comments">[];
-  const friendRows = (friendBatchRes?.results ?? []) as TableRow<"friends">[];
-  const userRows = (userBatchRes?.results ?? []) as Array<{
-    id: number;
-    username: string;
-    display_name: string;
-  }>;
-  const mediaRows = (mediaBatchRes?.results ?? []) as ExportMediaAsset[];
-
-  const userById = new Map(userRows.map((u) => [u.id, u]));
-  const entrySlugById = new Map(entryRows.map((e) => [e.id, e.slug]));
-  const tagsByEntry = new Map<number, string[]>();
-  for (const row of tagJoinRows) {
-    const list = tagsByEntry.get(row.entry_id) ?? [];
-    list.push(row.name);
-    tagsByEntry.set(row.entry_id, list);
+  let rows: unknown[][];
+  try {
+    rows = (await db.batch([...required, ...optional])).map((result) => result.results ?? []);
+  } catch (error) {
+    if (!isMissingTableError(error)) throw error;
+    // A disabled plugin can remove a whole table. Only the optional reads may be absent.
+    const core = await db.batch(required);
+    rows = [
+      ...core.map((result) => result.results ?? []),
+      ...(await Promise.all(optional.map(optionalRows))),
+    ];
   }
-
-  const mediaByUrl = new Map(mediaRows.map((m) => [m.url, m]));
-  const rawS3Json = (s3SettingRes?.results?.[0] as { value_json?: string } | undefined)?.value_json;
-  const exportS3Cfg = safeJsonParse<StoredStorageConfig>(rawS3Json, DEFAULT_STORAGE_S3);
-  const manifest = {
-    version: "rin-export-v2" as const,
-    source: "next" as const,
-    exportedAt: new Date().toISOString(),
+  const [users, settings, entries, tags, comments, friends, assets] = rows;
+  return {
+    users: users as Pick<TableRow<"users">, "id" | "username" | "display_name">[],
+    rawS3Json: (settings?.[0] as { value_json: string } | undefined)?.value_json,
+    entries: entries as TableRow<"entries">[],
+    tags: tags as { entry_id: number; name: string }[],
+    comments: comments as TableRow<"comments">[],
+    friends: friends as TableRow<"friends">[],
+    assets: assets as Parameters<typeof createImageExporter>[2],
   };
+}
 
-  const exportComments: RinArchiveComment[] = commentRows.map((cm) => {
-    const commentAuthor = cm.user_id ? userById.get(cm.user_id) : undefined;
+type ExportData = Awaited<ReturnType<typeof readExportData>>;
+type WriteImages = ReturnType<typeof createImageExporter>;
+
+function exportComments({ users, entries, comments }: ExportData): RinArchiveComment[] {
+  const userById = new Map(users.map((user) => [user.id, user]));
+  const slugById = new Map(entries.map((entry) => [entry.id, entry.slug]));
+  return comments.map((comment) => {
+    const author = comment.user_id ? userById.get(comment.user_id) : undefined;
     return {
-      id: cm.id,
-      feedId: cm.entry_id,
-      entrySlug: entrySlugById.get(cm.entry_id) ?? null,
-      parentId: cm.parent_id,
-      authorUsername: commentAuthor?.username ?? null,
-      content: cm.content,
-      guestName: cm.guest_name || commentAuthor?.display_name || "",
-      guestEmail: cm.guest_email,
-      guestWebsite: cm.guest_website,
-      approved: cm.status === "approved",
-      status: cm.status as "approved" | "pending" | "rejected",
-      createdAt: cm.created_at,
+      id: comment.id,
+      feedId: comment.entry_id,
+      entrySlug: slugById.get(comment.entry_id) ?? null,
+      parentId: comment.parent_id,
+      authorUsername: author?.username ?? null,
+      content: comment.content,
+      guestName: comment.guest_name || author?.display_name || "",
+      guestEmail: comment.guest_email,
+      guestWebsite: comment.guest_website,
+      approved: comment.status === "approved",
+      status: comment.status as RinArchiveComment["status"],
+      createdAt: comment.created_at,
     };
   });
+}
 
-  return createRinArchiveZipStream(async (writer) => {
-    await writer.writeDeflate("manifest.json", Buffer.from(JSON.stringify(manifest), "utf8"));
-    await writer.writeDeflate("comments.json", Buffer.from(JSON.stringify(exportComments), "utf8"));
+function writeMarkdown(
+  writer: RinArchiveStreamWriter,
+  directory: string,
+  body: string,
+  locale?: string,
+) {
+  const filename = locale ? `index.${locale}.md` : "index.md";
+  return writer.writeDeflate(`${directory}/${filename}`, Buffer.from(body));
+}
 
-    const failedUrls = new Set<string>();
-    const usedPostDirs = new Set<string>();
-    const usedPageDirs = new Set<string>();
+async function writeEntries(
+  db: RinDatabase,
+  writer: RinArchiveStreamWriter,
+  writeImages: WriteImages,
+  { entries, tags }: ExportData,
+) {
+  const used = { post: new Set<string>(), page: new Set<string>() };
+  const tagsByEntry = Map.groupBy(tags, (tag) => tag.entry_id);
+  type Translation = Pick<
+    TableRow<"entry_translations">,
+    "entry_id" | "locale" | "title" | "summary" | "ai_summary" | "content_md"
+  >;
+  const rows = await batchInChunks<number, Translation>(
+    db,
+    entries.map((entry) => entry.id),
+    (ids) => sql`SELECT entry_id, locale, title, summary, ai_summary, content_md
+      FROM entry_translations WHERE entry_id IN ${sql.in(ids)}
+      ORDER BY entry_id, sort_order, id`,
+    { chunkSize: 40, batchSize: 50 },
+  );
+  const byEntry = Map.groupBy(rows, (row) => row.entry_id);
 
-    for (const entryChunk of chunkArray(entryRows, 40)) {
-      const ids = entryChunk.map((e) => e.id);
-      const placeholders = ids.map(() => "?").join(", ");
-      const chunkTrRes = await db
-        .prepare(
-          `SELECT id, entry_id, locale, title, summary, ai_summary, content_md, sort_order FROM entry_translations WHERE entry_id IN (${placeholders}) ORDER BY sort_order ASC, id ASC`,
-        )
-        .bind(...ids)
-        .all<
-          Pick<
-            TableRow<"entry_translations">,
-            | "id"
-            | "entry_id"
-            | "locale"
-            | "title"
-            | "summary"
-            | "ai_summary"
-            | "content_md"
-            | "sort_order"
-          >
-        >();
-      const chunkTrByEntry = new Map<number, NonNullable<typeof chunkTrRes.results>>();
-      for (const tr of chunkTrRes.results ?? []) {
-        const list = chunkTrByEntry.get(tr.entry_id) ?? [];
-        list.push(tr);
-        chunkTrByEntry.set(tr.entry_id, list);
-      }
-
-      for (const e of entryChunk) {
-        const type: EntryType = e.type === "page" ? "page" : "post";
-        const rootDir = type === "page" ? "pages" : "posts";
-        const used = type === "page" ? usedPageDirs : usedPostDirs;
-        const folder = allocateUniqueFolderName(e.slug, String(e.id), used);
-        const dir = `${rootDir}/${folder}`;
-        const eTrs = chunkTrByEntry.get(e.id) ?? [];
-        const tags = tagsByEntry.get(e.id) ?? [];
-
-        let fileIdx = 0;
-        const inlineDedupe = new Map<string, string>();
-        const localUrlMap = new Map<string, string>();
-        const pendingUrls = new Set<string>();
-        if (e.cover_image) pendingUrls.add(e.cover_image);
-
-        const pendingInline: Array<{ path: string; mimeType: string; bytes: Uint8Array }> = [];
-        const processedTrs = eTrs.map((tr) => {
-          const cleanedMd = extractInlineDataImagesToRelative(
-            tr.content_md,
-            (mimeType, ext, bytes, dedupeKey) => {
-              const existing = inlineDedupe.get(dedupeKey);
-              if (existing) return existing;
-              fileIdx += 1;
-              const filename = `${String(fileIdx).padStart(4, "0")}.${ext}`;
-              const rel = `./${filename}`;
-              inlineDedupe.set(dedupeKey, rel);
-              pendingInline.push({ path: `${dir}/${filename}`, mimeType, bytes });
-              return rel;
-            },
-          );
-          for (const u of extractImageUrlsFromText(cleanedMd)) {
-            pendingUrls.add(u);
-          }
-          return { tr, contentMd: cleanedMd };
-        });
-        for (const item of pendingInline) {
-          await writer.writeImage(item.path, item.mimeType, item.bytes);
-        }
-
-        await fetchImagesConcurrently(
-          [...pendingUrls],
-          env,
-          exportS3Cfg,
-          mediaByUrl,
-          failedUrls,
-          async ({ url, bytes, mimeType }) => {
-            const resolved = resolveImageMimeAndExt(bytes, mimeType, url);
-            const isCoverOnly = url === e.cover_image && !localUrlMap.has(url);
-            let filename: string;
-            if (isCoverOnly) {
-              filename = `cover.${resolved.ext}`;
-            } else {
-              fileIdx += 1;
-              filename = `${String(fileIdx).padStart(4, "0")}.${resolved.ext}`;
-            }
-            localUrlMap.set(url, `./${filename}`);
-            await writer.writeImage(`${dir}/${filename}`, resolved.mimeType, bytes);
-          },
-        );
-
-        const rewrittenCover = e.cover_image ? rewriteExportUrls(e.cover_image, localUrlMap) : null;
-        const entryStatus = e.status as EntryStatus;
-
-        for (let idx = 0; idx < processedTrs.length; idx += 1) {
-          const { tr, contentMd } = processedTrs[idx]!;
-          const mdBody = rewriteExportUrls(contentMd, localUrlMap);
-          const filename = idx === 0 ? `${dir}/index.md` : `${dir}/index.${tr.locale}.md`;
-          const mdText = buildFeedMarkdownFile(
-            {
-              id: e.id,
-              type,
-              slug: e.slug,
-              locale: tr.locale,
-              title: tr.title,
-              summary: tr.summary,
-              aiSummary: tr.ai_summary,
-              status: entryStatus,
-              listed: Boolean(e.listed),
-              pinned: Boolean(e.pinned),
-              cover: rewrittenCover,
-              tags,
-              sortOrder: idx,
-              createdAt: e.created_at,
-              updatedAt: e.updated_at,
-              publishedAt: e.published_at,
-            },
-            mdBody,
-          );
-          await writer.writeDeflate(filename, Buffer.from(mdText, "utf8"));
-        }
-      }
-    }
-
-    await exportArchiveMoments({ db, env, exportS3Cfg, mediaByUrl, failedUrls, writer });
-
-    const friendAvatarUrls = [
-      ...new Set(
-        friendRows.map((fr) => fr.avatar_url?.trim()).filter((u): u is string => Boolean(u)),
-      ),
-    ];
-    const friendAvatarMap = new Map<string, string>();
-    let friendImgIdx = 0;
-    await fetchImagesConcurrently(
-      friendAvatarUrls,
-      env,
-      exportS3Cfg,
-      mediaByUrl,
-      failedUrls,
-      async ({ url, bytes, mimeType }) => {
-        const resolved = resolveImageMimeAndExt(bytes, mimeType, url);
-        friendImgIdx += 1;
-        const path = `friends/${String(friendImgIdx).padStart(4, "0")}.${resolved.ext}`;
-        friendAvatarMap.set(url, `./${path}`);
-        await writer.writeImage(path, resolved.mimeType, bytes);
-      },
+  for (const entry of entries) {
+    const type = entry.type === "page" ? "page" : "post";
+    const folder = allocateUniqueFolderName(entry.slug, String(entry.id), used[type]);
+    const directory = `${type}s/${folder}`;
+    const translations = byEntry.get(entry.id) ?? [];
+    const { bodies, rewrite } = await writeImages(
+      directory,
+      translations.map((row) => row.content_md),
+      [],
+      entry.cover_image,
     );
+    const metadata = {
+      id: entry.id,
+      type,
+      slug: entry.slug,
+      status: entry.status,
+      listed: Boolean(entry.listed),
+      pinned: Boolean(entry.pinned),
+      cover: entry.cover_image ? rewrite(entry.cover_image) : null,
+      tags: tagsByEntry.get(entry.id)?.map((tag) => tag.name),
+      createdAt: entry.created_at,
+      updatedAt: entry.updated_at,
+      publishedAt: entry.published_at,
+    } as const;
+    for (const [sortOrder, translation] of translations.entries()) {
+      const { locale, title, summary, ai_summary } = translation;
+      const markdown = buildFeedMarkdownFile(
+        { ...metadata, locale, title, summary, aiSummary: ai_summary, sortOrder },
+        bodies[sortOrder]!,
+      );
+      await writeMarkdown(writer, directory, markdown, sortOrder === 0 ? undefined : locale);
+    }
+  }
+}
 
-    const exportFriends = friendRows.map((fr) => ({
-      id: fr.id,
-      name: fr.name,
-      desc: fr.description,
-      avatar: fr.avatar_url ? (friendAvatarMap.get(fr.avatar_url) ?? fr.avatar_url) : "",
-      url: fr.site_url,
-      rssUrl: fr.rss_url,
-      accepted: fr.status === "approved",
-      status: fr.status as "approved" | "pending" | "rejected",
-      health: fr.health_status,
-      sortOrder: fr.sort_order,
-      createdAt: fr.created_at,
+function momentMetadata(moment: TableRow<"moments">) {
+  const media = safeJsonParse<unknown>(moment.media_json, null);
+  const translations = safeJsonParse<RinArchiveMoment["translations"]>(
+    moment.translations_json,
+    undefined,
+  );
+  const validMedia = Array.isArray(media) && media.every((url) => typeof url === "string");
+  const validTranslations =
+    translations && typeof translations === "object" && !Array.isArray(translations);
+  if (!validMedia || !validTranslations) {
+    console.warn(`Archive export omitted malformed metadata for moment ${moment.id}`);
+  }
+  const localized = Object.entries(validTranslations ? translations : {}).filter(
+    ([, value]) => typeof value?.contentMd === "string" && value.contentMd,
+  );
+  return { media: validMedia ? media : [], localized };
+}
+
+async function writeMoments(
+  db: RinDatabase,
+  writer: RinArchiveStreamWriter,
+  writeImages: WriteImages,
+) {
+  let lastId = 0;
+  while (true) {
+    const moments = await optionalRows<TableRow<"moments">>(
+      db
+        .prepare(`SELECT id, content_md, media_json, translations_json, created_at, updated_at
+        FROM moments WHERE id > ? ORDER BY id LIMIT 100`)
+        .bind(lastId),
+    );
+    for (const moment of moments) {
+      const { id, content_md, created_at, updated_at } = moment;
+      const directory = `moments/${String(id).padStart(4, "0")}`;
+      const { media, localized } = momentMetadata(moment);
+      const { bodies, rewrite } = await writeImages(
+        directory,
+        [content_md, ...localized.map(([, value]) => value.contentMd)],
+        media,
+      );
+      const primary = buildMomentMarkdownFile(
+        { id, media: media.map(rewrite), createdAt: created_at, updatedAt: updated_at },
+        bodies[0]!,
+      );
+      await writeMarkdown(writer, directory, primary);
+      for (const [index, [locale]] of localized.entries()) {
+        const markdown = buildMomentMarkdownFile({ id, locale }, bodies[index + 1]!);
+        await writeMarkdown(writer, directory, markdown, locale);
+      }
+      lastId = id;
+    }
+    if (moments.length < 100) return;
+  }
+}
+
+export async function exportRinArchiveStream(db: RinDatabase, env: ServerEnv["Bindings"]) {
+  const data = await readExportData(db);
+  return createRinArchiveZipStream(async (writer) => {
+    const writeImages = createImageExporter(writer, env, data.assets, data.rawS3Json);
+    const writeJson = (file: string, value: unknown) =>
+      writer.writeDeflate(file, Buffer.from(JSON.stringify(value)));
+    await writeJson("manifest.json", {
+      version: "rin-export-v2",
+      source: "next",
+      exportedAt: new Date().toISOString(),
+    });
+    await writeJson("comments.json", exportComments(data));
+    await writeEntries(db, writer, writeImages, data);
+    await writeMoments(db, writer, writeImages);
+
+    const avatars = data.friends.map((friend) => friend.avatar_url?.trim()).filter(Boolean);
+    const { rewrite } = await writeImages("friends", [], avatars);
+    const friends = data.friends.map((friend) => ({
+      id: friend.id,
+      name: friend.name,
+      desc: friend.description,
+      avatar: rewrite(friend.avatar_url || ""),
+      url: friend.site_url,
+      rssUrl: friend.rss_url,
+      accepted: friend.status === "approved",
+      status: friend.status,
+      health: friend.health_status,
+      sortOrder: friend.sort_order,
+      createdAt: friend.created_at,
     }));
-    await writer.writeDeflate("friends.json", Buffer.from(JSON.stringify(exportFriends), "utf8"));
+    await writeJson("friends.json", friends);
     writer.close();
   });
 }

@@ -1,216 +1,281 @@
-import type {
-  EntryFeatures,
-  MediaVariantsLookup,
-  PublicSiteConfig,
-  RenderMode,
-  SupportedLocale,
-  TocItem,
+import {
+  type MediaVariantsLookup,
+  type PublicSiteConfig,
+  type RenderMode,
+  rewriteResponsiveImagesInHtml,
+  type SupportedLocale,
+  type TocItem,
 } from "@openrin/contracts/lite";
-import { rewriteResponsiveImagesInHtml } from "@openrin/contracts/lite";
 import { DEFAULT_PUBLIC_SITE_CONFIG } from "@openrin/core";
-import type {
-  CommentDTO,
-  EntryDetailDTO,
-  EntryStatsDTO,
-  EntryStatus,
-  EntryType,
-} from "../contracts/index.ts";
-import {
-  type FastBatchContributor,
-  type FastBatchState,
-  PUBLIC_ENTRY_VIEWABLE_SQL,
-  type RawEntryListRow,
-} from "./entries.ts";
-import {
-  appendSiteBatch,
-  estimateReadingMinutes,
-  extractImageUrlsFromHtml,
-  getReadSession,
-  isMissingTableError,
-  parseSiteBatch,
-  resolveVariantUrlOrOriginal,
-  SITE_BATCH_STMT_COUNT,
-  safeJson,
-} from "./shared.ts";
+import type * as blog from "../contracts/index.ts";
+import { buildEntryPath, getPostPermalinkFormatFromSite } from "../permalink.ts";
+import * as rows from "./entry-rows.ts";
+import * as shared from "./shared.ts";
 
-interface RawEntryDetailTrRow {
-  entry_id: number;
-  locale: string;
-  title: string;
-  summary: string;
-  ai_summary: string | null;
-  content_md: string;
+interface Translation extends rows.RawEntryLightTrRow {
+  locale: SupportedLocale;
+  content_md?: string;
   rendered_html: string;
   toc_json: string | null;
   features_json: string | null;
   render_version: number | null;
-  render_mode: string;
-  plain_text: string;
+  render_mode: RenderMode;
 }
 
-const DEFAULT_FEATURES: EntryFeatures = {
-  hasCode: false,
-  hasMath: false,
-  hasMermaid: false,
-  hasImages: false,
+const PASSWORD_COLUMNS = {
+  full: ", e.password_hash, e.password_hint",
+  hash: ", e.password_hash, NULL AS password_hint",
+  none: "",
 };
+
+function buildLookup(slug: string, type?: blog.EntryType) {
+  const id = Number(slug);
+  const numeric = /^[1-9]\d*$/.test(slug) && Number.isSafeInteger(id);
+  const match = numeric ? "(e.slug = ? OR e.id = ?)" : "e.slug = ?";
+  const bindArgs: (string | number)[] = numeric ? [slug, id] : [slug];
+  let lookup = `WHERE ${match} AND ${rows.PUBLIC_ENTRY_VIEWABLE_SQL}`;
+  if (type) {
+    lookup += " AND e.type = ?";
+    bindArgs.push(type);
+  }
+  if (numeric) {
+    lookup += " ORDER BY (e.slug = ?) DESC";
+    bindArgs.push(slug);
+  }
+  return { lookup: `${lookup} LIMIT 1`, bindArgs };
+}
+
+function translationSql(includeContentMd: boolean, locale?: SupportedLocale) {
+  const columns = includeContentMd ? ["content_md", "rendered_html"] : ["rendered_html"];
+  const bodies = columns.map((column) => {
+    if (!locale) return `'${column}', t.${column}`;
+    return `'${column}', CASE WHEN t.locale = ? OR t.id = (
+      SELECT d.id FROM entry_translations d WHERE d.entry_id = e.id
+      ORDER BY d.sort_order, d.id LIMIT 1) THEN t.${column} ELSE '' END`;
+  });
+  const sql = `(SELECT json_group_array(json_object(
+    'entry_id', t.entry_id, 'locale', t.locale, 'title', t.title,
+    'summary', t.summary, 'ai_summary', t.ai_summary, ${bodies.join(", ")},
+    'toc_json', t.toc_json, 'features_json', t.features_json,
+    'render_version', t.render_version, 'render_mode', t.render_mode,
+    'plain_len', COALESCE(LENGTH(t.plain_text), 0),
+    'plain_bytes', COALESCE(LENGTH(CAST(t.plain_text AS BLOB)), 0),
+    'sort_order', t.sort_order, 'id', t.id))
+    FROM entry_translations t WHERE t.entry_id = e.id) AS _translations_json`;
+  return { sql, localeArgs: locale ? columns.map(() => locale) : [] };
+}
 
 export async function fetchEntryPageFast(
   d1: D1Database,
   slug: string,
   preloadedSite?: PublicSiteConfig,
-  options?: { type?: "post" | "page"; contributors?: readonly FastBatchContributor[] },
+  options: {
+    type?: blog.EntryType;
+    contributors?: readonly rows.FastBatchContributor[];
+    includeContentMd?: boolean;
+    locale?: SupportedLocale;
+  } = {},
 ): Promise<{
   site: PublicSiteConfig;
   extras?: Record<string, unknown>;
   buildEntry: (locale: SupportedLocale) => {
-    entry: EntryDetailDTO;
-    stats: EntryStatsDTO;
-    comments: CommentDTO[];
+    entry: blog.EntryDetailDTO;
+    stats: blog.EntryStatsDTO;
+    comments: blog.CommentDTO[];
     extras?: Record<string, unknown>;
   } | null;
 }> {
-  const session = getReadSession(d1);
-  const contributors = options?.contributors ?? [];
-  const numericId = /^[1-9]\d*$/.test(slug) ? Number(slug) : null;
-  const isNumericLookup = numericId !== null && Number.isSafeInteger(numericId);
-  const typeClause = options?.type ? " AND e.type = ?" : "";
-  const subQuery = isNumericLookup
-    ? `(SELECT e.id FROM entries e WHERE (e.slug = ? OR e.id = ?) AND ${PUBLIC_ENTRY_VIEWABLE_SQL}${typeClause} ORDER BY CASE WHEN e.slug = ? THEN 0 ELSE 1 END LIMIT 1)`
-    : `(SELECT e.id FROM entries e WHERE e.slug = ? AND ${PUBLIC_ENTRY_VIEWABLE_SQL}${typeClause} LIMIT 1)`;
-  const bindArgs: (string | number)[] = isNumericLookup
-    ? options?.type
-      ? [slug, numericId, options.type, slug]
-      : [slug, numericId, slug]
-    : options?.type
-      ? [slug, options.type]
-      : [slug];
-
-  const stmts: D1PreparedStatement[] = [];
-  if (!preloadedSite) appendSiteBatch(session, stmts);
-  stmts.push(
-    session
-      .prepare(
-        isNumericLookup
-          ? `SELECT e.id, e.slug, e.type, e.status, e.pinned, e.listed, e.cover_image, e.published_at, e.updated_at, e.author_id, u.username, u.display_name, u.avatar_url FROM entries e LEFT JOIN users u ON e.author_id = u.id WHERE (e.slug = ? OR e.id = ?) AND ${PUBLIC_ENTRY_VIEWABLE_SQL}${typeClause} ORDER BY CASE WHEN e.slug = ? THEN 0 ELSE 1 END LIMIT 1`
-          : `SELECT e.id, e.slug, e.type, e.status, e.pinned, e.listed, e.cover_image, e.published_at, e.updated_at, e.author_id, u.username, u.display_name, u.avatar_url FROM entries e LEFT JOIN users u ON e.author_id = u.id WHERE e.slug = ? AND ${PUBLIC_ENTRY_VIEWABLE_SQL}${typeClause} LIMIT 1`,
-      )
-      .bind(...bindArgs),
-    session
-      .prepare(
-        `SELECT entry_id, locale, title, summary, ai_summary, content_md, rendered_html, toc_json, features_json, render_version, render_mode, plain_text FROM entry_translations WHERE entry_id = ${subQuery} ORDER BY sort_order ASC, id ASC`,
-      )
-      .bind(...bindArgs),
-  );
-  const contribCounts: number[] = [];
-  for (const contrib of contributors) {
-    const cStmts =
-      contrib.buildStatements?.(session, {
-        type: options?.type ?? "post",
-        subQuery,
-        bindArgs,
-      }) ?? [];
-    contribCounts.push(cStmts.length);
-    stmts.push(...cStmts);
-  }
+  const { type, contributors = [], includeContentMd = true, locale } = options;
+  const session = shared.getReadSession(d1);
+  const { lookup, bindArgs } = buildLookup(slug, type);
+  const subQuery = `(SELECT e.id FROM entries e ${lookup})`;
+  const { sql: translationsSql, localeArgs } = translationSql(includeContentMd, locale);
+  const mainArgs = [...localeArgs, ...bindArgs];
 
   try {
-    const results = await session.batch(stmts);
-    let idx = preloadedSite ? 0 : SITE_BATCH_STMT_COUNT;
-    const rawSite = preloadedSite ?? parseSiteBatch(results);
-    const entryRow = (results[idx++]?.results?.[0] ?? null) as RawEntryListRow | null;
-    const trRows = (results[idx++]?.results ?? []) as RawEntryDetailTrRow[];
+    const siteStatements: D1PreparedStatement[] = [];
+    if (!preloadedSite) shared.appendSiteBatch(session, siteStatements);
+    const extraStatements: D1PreparedStatement[] = [];
+    const groups = contributors.map((plugin) => {
+      const offset = siteStatements.length + 1 + extraStatements.length;
+      const built =
+        plugin.buildStatements?.(session, { type: type ?? "post", subQuery, bindArgs }) ?? [];
+      extraStatements.push(...built);
+      return { plugin, offset, count: built.length, stmts: built };
+    });
 
-    const mediaUrls: Array<string | null | undefined> = preloadedSite
-      ? []
-      : [rawSite.siteAvatar, rawSite.siteFavicon];
-    if (entryRow) {
-      mediaUrls.push(entryRow.cover_image, entryRow.avatar_url);
-    }
-    for (const tr of trRows) {
-      if (tr.rendered_html) {
-        mediaUrls.push(...extractImageUrlsFromHtml(tr.rendered_html));
-      }
-    }
-
-    const batchState: FastBatchState = { extras: {} };
-    for (const contrib of contributors) {
-      if (contrib.afterBatch) {
-        await contrib.afterBatch(
-          session,
-          { mediaUrls: mediaUrls.filter((u): u is string => Boolean(u)) },
-          batchState,
+    let passwordMode: keyof typeof PASSWORD_COLUMNS = "full";
+    let rawHtmlColumn = ", e.allow_raw_html";
+    let includeContributors = extraStatements.length > 0;
+    let results: D1Result<unknown>[];
+    // Each retry removes one unavailable column or isolates failing plugin statements.
+    // Only a missing hash disables protection.
+    for (;;) {
+      const mainSql = `SELECT e.id, e.slug, e.type, e.status, e.pinned, e.listed${rawHtmlColumn},
+        e.cover_image${PASSWORD_COLUMNS[passwordMode]}, e.published_at, e.updated_at,
+        e.author_id, u.username, u.display_name, u.avatar_url, ${translationsSql}
+        FROM entries e LEFT JOIN users u ON e.author_id = u.id ${lookup}`;
+      const main = session.prepare(mainSql).bind(...mainArgs);
+      try {
+        results = await session.batch(
+          includeContributors
+            ? [...siteStatements, main, ...extraStatements]
+            : [...siteStatements, main],
         );
+        break;
+      } catch (error) {
+        if (rawHtmlColumn && rows.isMissingAllowRawHtmlColumnError(error)) {
+          rawHtmlColumn = "";
+        } else if (passwordMode === "full" && rows.isMissingPasswordHintColumnError(error)) {
+          passwordMode = "hash";
+        } else if (passwordMode !== "none" && rows.isMissingPasswordColumnError(error)) {
+          passwordMode = "none";
+        } else if (includeContributors && shared.isMissingTableOnlyError(error)) {
+          includeContributors = false;
+        } else throw error;
       }
     }
 
-    const variantsByUrl: MediaVariantsLookup = batchState.variantsByUrl ?? new Map();
-    const site = preloadedSite ?? parseSiteBatch(results, variantsByUrl);
+    const isolatedGroupResults =
+      extraStatements.length > 0 && !includeContributors
+        ? await Promise.all(
+            groups.map(async ({ stmts }) => {
+              if (!stmts.length) return null;
+              try {
+                return stmts.length === 1 ? [await stmts[0]!.all()] : await session.batch(stmts);
+              } catch (err) {
+                if (!shared.isMissingTableOnlyError(err)) throw err;
+                console.warn(
+                  "[fast-reader] skipping contributor statements due to missing table:",
+                  err instanceof Error ? err.message : String(err),
+                );
+                return null;
+              }
+            }),
+          )
+        : null;
 
-    for (let c = 0; c < contributors.length; c++) {
-      const count = contribCounts[c] ?? 0;
-      if (count === 0) continue;
-      contributors[c]!.parseResults?.(results, idx, batchState, variantsByUrl, count);
-      idx += count;
+    const row = results[siteStatements.length]?.results?.[0] as rows.RawEntryListRow | undefined;
+    const translations = rows.sortEmbeddedTranslations(
+      shared.safeJson<Translation[]>(row?._translations_json, []),
+    );
+    const isProtected = Boolean(row?.password_hash);
+    const allowRawHtml = Boolean(row?.allow_raw_html);
+    const rewriteImages = !isProtected && !allowRawHtml;
+    const rawSite = preloadedSite ?? shared.parseSiteBatch(results);
+    const mediaUrls = [
+      ...(preloadedSite ? [] : [rawSite.siteAvatar, rawSite.siteFavicon]),
+      row?.cover_image,
+      row?.avatar_url,
+      ...(rewriteImages
+        ? translations.flatMap((t) => shared.extractImageUrlsFromHtml(t.rendered_html))
+        : []),
+    ].filter((url): url is string => Boolean(url));
+    const state: rows.FastBatchState = { extras: {} };
+    if (row?.id) state.entryId = row.id;
+    if (mediaUrls.length) {
+      await Promise.all(
+        contributors.map(async (plugin) => {
+          try {
+            await plugin.afterBatch?.(session, { mediaUrls }, state);
+          } catch (err) {
+            if (!shared.isMissingTableOnlyError(err)) throw err;
+            console.warn(
+              "[fast-reader] skipping contributor afterBatch due to missing table:",
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        }),
+      );
+    }
+    const variantsByUrl: MediaVariantsLookup = state.variantsByUrl ?? new Map();
+    const { blurhashByUrl } = state;
+    const site = preloadedSite ?? shared.parseSiteBatch(results, variantsByUrl);
+    const blurhashEnabled = site.blurhashEnabled !== false;
+    for (let i = 0; i < groups.length; i++) {
+      const { plugin, offset, count } = groups[i]!;
+      if (!count) continue;
+      if (isolatedGroupResults) {
+        const groupResults = isolatedGroupResults[i];
+        if (groupResults) plugin.parseResults?.(groupResults, 0, state, variantsByUrl, count);
+      } else {
+        plugin.parseResults?.(results, offset, state, variantsByUrl, count);
+      }
     }
 
     return {
       site,
-      extras: batchState.extras,
-      buildEntry(locale) {
-        if (!entryRow || trRows.length === 0) return null;
-        const chosen = trRows.find((t) => t.locale === locale) ?? trRows[0];
-        if (!chosen) return null;
-
-        const entry: EntryDetailDTO = {
-          id: entryRow.id,
-          slug: entryRow.slug,
-          type: entryRow.type as EntryType,
-          status: entryRow.status as EntryStatus,
-          pinned: Boolean(entryRow.pinned),
-          listed: Boolean(entryRow.listed),
-          coverImage: resolveVariantUrlOrOriginal(entryRow.cover_image, "lg", variantsByUrl),
-          publishedAt: entryRow.published_at ?? null,
-          updatedAt: entryRow.updated_at,
+      extras: state.extras,
+      buildEntry(requestedLocale) {
+        const chosen = translations.find((t) => t.locale === requestedLocale) ?? translations[0];
+        if (!row || !chosen) return null;
+        const body: Partial<Translation> = isProtected ? {} : chosen;
+        const { plain_len: chars = 0, plain_bytes: bytes = 0, rendered_html: html = "" } = body;
+        const identity = {
+          id: row.id,
+          slug: row.slug,
+          type: row.type as blog.EntryType,
+          publishedAt: row.published_at ?? null,
+          updatedAt: row.updated_at,
+        };
+        const entry: blog.EntryDetailDTO = {
+          ...identity,
+          path: buildEntryPath(identity, getPostPermalinkFormatFromSite(site)),
+          status: row.status as blog.EntryStatus,
+          pinned: Boolean(row.pinned),
+          listed: Boolean(row.listed),
+          coverImage: shared.resolveVariantUrlOrOriginal(row.cover_image, "lg", variantsByUrl),
+          coverBlurhash: rows.resolveCoverBlurhash(row.cover_image, blurhashByUrl, blurhashEnabled),
           author: {
-            id: entryRow.author_id,
-            username: entryRow.username ?? "unknown",
-            displayName: entryRow.display_name ?? "Unknown",
-            avatarUrl: resolveVariantUrlOrOriginal(entryRow.avatar_url, "xs", variantsByUrl),
+            id: row.author_id,
+            username: row.username ?? "unknown",
+            displayName: row.display_name ?? "Unknown",
+            avatarUrl: shared.resolveVariantUrlOrOriginal(row.avatar_url, "xs", variantsByUrl),
           },
-          tags: batchState.entryTags ?? [],
-          locale: chosen.locale as SupportedLocale,
-          requestedLocale: locale,
-          isFallbackLocale: chosen.locale !== locale,
-          availableLocales: trRows.map((t) => t.locale as SupportedLocale),
+          tags: state.entryTags ?? [],
+          ...(state.entryCategory !== undefined ? { category: state.entryCategory } : {}),
+          locale: chosen.locale,
+          requestedLocale,
+          isFallbackLocale: chosen.locale !== requestedLocale,
+          availableLocales: translations.map((t) => t.locale),
           title: chosen.title,
-          summary: chosen.summary,
-          aiSummary: chosen.ai_summary ?? null,
-          readingTimeMinutes: estimateReadingMinutes(chosen.plain_text ?? ""),
-          contentMd: chosen.content_md,
-          renderedHtml: rewriteResponsiveImagesInHtml(chosen.rendered_html, "lg", variantsByUrl),
-          toc: safeJson<TocItem[]>(chosen.toc_json, []),
-          features: safeJson<EntryFeatures>(chosen.features_json, DEFAULT_FEATURES),
           renderVersion: Number(chosen.render_version ?? 1),
-          renderMode: chosen.render_mode as RenderMode,
+          renderMode: chosen.render_mode,
+          ...(allowRawHtml ? { allowRawHtml } : {}),
+          isProtected,
+          passwordHint: isProtected ? (row.password_hint ?? null) : null,
+          summary: body.summary ?? "",
+          aiSummary: body.ai_summary ?? null,
+          readingTimeMinutes: isProtected
+            ? 0
+            : shared.estimateReadingMinutesFromLengths(Number(chars), Number(bytes)),
+          contentMd: includeContentMd ? (body.content_md ?? "") : "",
+          renderedHtml: rewriteImages
+            ? rewriteResponsiveImagesInHtml(html, "lg", variantsByUrl, {
+                blurhashLookup: blurhashByUrl,
+                blurhashEnabled,
+              })
+            : html,
+          toc: shared.safeJson<TocItem[]>(body.toc_json, []),
+          features: shared.safeJson(body.features_json, {
+            hasCode: false,
+            hasMath: false,
+            hasMermaid: false,
+            hasImages: false,
+          }),
         };
-
-        const stats: EntryStatsDTO = batchState.stats ?? {
-          entryId: entryRow.id,
-          pv: 0,
-          uv: 0,
-        };
-
-        const comments: CommentDTO[] = batchState.comments ?? [];
-
-        return { entry, stats, comments, extras: batchState.extras };
+        if (!isProtected) {
+          const meta = { ...state.pluginMetaByEntry?.get(row.id), ...state.entryPluginMeta };
+          if (Object.keys(meta).length) entry.pluginMeta = meta;
+        }
+        const stats = state.stats ?? { entryId: row.id, pv: 0, uv: 0 };
+        return { entry, stats, comments: state.comments ?? [], extras: state.extras };
       },
     };
-  } catch (err) {
-    if (!isMissingTableError(err)) throw err;
-    return {
-      site: preloadedSite ?? DEFAULT_PUBLIC_SITE_CONFIG,
-      buildEntry: () => null,
-    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // Optional columns are stripped in the retry loop above; only missing tables fall back to 404.
+    if (!/no such table/i.test(message)) throw error;
+    return { site: preloadedSite ?? DEFAULT_PUBLIC_SITE_CONFIG, buildEntry: () => null };
   }
 }
